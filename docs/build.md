@@ -194,6 +194,91 @@ checked BOOT image (or the guarded SYSTEM/USERDATA images built locally from
 your own IPSW). No image from this fork has been boot-tested on an SM-G970F
 yet.
 
+### GPU userland (Mesa + Metal sets)
+
+`.github/workflows/build-graphics.yml` builds the userland the kernel publishes
+from SYSTEM on a `macos-15` runner: Mesa 25.0.7 (`panfrost` / `libOSMesa` /
+`libhakiosair`), the CPU-renderer set `b2l-metal-v5`, the current Scion Mali
+driver set named in `gpu/kernel/b2l_metal_set.h` (with its plug-in bundle), and
+the EAGL sets `b2l-gl-v9` and `b2l-gl-v14`. It runs on pushes touching
+`gpu/mesa`, `gpu/metal`, `gpu/gles`, the graphics scripts or the kernel
+publication list, or manually from the Actions tab. No Apple binary is included;
+the archive is encrypted with the same `B2L_ARTIFACT_PASSWORD`.
+
+Download and decrypt `b2l-graphics-<run>`:
+
+```sh
+gh run download --name b2l-graphics-<run> -D out/graphics-ci
+7z x -p"$B2L_ARTIFACT_PASSWORD" out/graphics-ci/b2l-graphics.7z -oout/graphics
+python3 scripts/check-graphics-set.py out/graphics
+```
+
+`scripts/check-graphics-set.py --list` prints the SYSTEM paths the kernel
+expects; pass the same directory as `GRAPHICS_DIR` when building the SYSTEM
+image below. Every file must be a regular, uncompressed file under 64 MiB (the
+kernel's SYSTEM reader limit). Rebuild the graphics archive whenever
+`gpu/kernel/b2l_metal_set.h` changes.
+
+## Building SYSTEM and USERDATA locally
+
+Both images contain Apple's binaries and are made on your own machine from your
+decrypted iPhone 17,2 (23G90) IPSW images; they are never uploaded by CI. The
+32 GiB `userdata.img` is the iOS root (`out/ipsw/ios26-userdata.hfs.img`), and
+`system.img` holds the native cache `b2l-cache.bin`, the 16 MiB persistent log
+region, and optionally the GPU userland and Wi-Fi firmware.
+
+### macOS
+
+```sh
+sudo tools/host/build-ios-root.sh
+GRAPHICS_DIR=out/graphics tools/host/build-system-image.sh
+```
+
+`build-ios-root.sh` extracts and decrypts `~/Downloads/iPhone17,2_26.6.2_23G90_Restore.ipsw`
+into `out/ipsw-23G90/` when needed and writes `out/ipsw/ios26-userdata.hfs.img`.
+`build-system-image.sh` selects the board with `B2L_BOARD` (default
+`beyond0lte`), reads the live root header from the image, and writes
+`out/system/b1l-system.img` of exactly `B2L_SYSTEM_BYTES`. Set
+`GRAPHICS_DIR=out/graphics` to include the decrypted graphics sets,
+`WIFI_DIR=dir` for `fw.bin`, `nvram.txt`, `clm.blob`, `bt.hcd`, and
+`NATIVE_CACHE_MIB=...` if the cache must shrink to leave room.
+
+### Linux / WSL (no Mac required)
+
+`tools/host/linux/` contains the same two builders using `mkfs.hfsplus`,
+`fsck.hfsplus`, loop mounts and `apfs-fuse`; run them as root and touch no
+phone:
+
+```sh
+# once: hfsprogs, apfs-fuse, a kernel with HFS+ (WSL: HFSPLUS_KO=/path/hfsplus.ko)
+sudo tools/host/linux/build-ios-root.sh
+sudo env GRAPHICS_DIR="$PWD/out/graphics" tools/host/linux/build-system-image.sh
+```
+
+Put the decrypted 23G90 images at `out/ipsw-23G90/{OS,SystemOS,AppOS}.dmg`
+first (for example with `tools/host/zip-member.py` and `tools/host/aea-key.py`).
+`build-ios-root.sh [WORK]` defaults to `out/` and writes
+`out/ipsw/ios26-userdata.hfs.img`; `build-system-image.sh [ROOT_IMAGE [WORK]]`
+writes `out/system/beyond0lte-system.img` and verifies the cache with the
+firmware's own parser (`tests/native_cache_layout_test.c`). The Linux builder
+also copies `GRAPHICS_DIR` and `WIFI_DIR` into the volume and initializes the
+HFS+ journal so the B2L firmware accepts it.
+
+### Placing the images in the flash kit
+
+The flash kit expects the exact names `boot.img`, `system.img`, `userdata.img`
+under `tools/flash-kit/images/` (or `IMAGES_DIR`):
+
+```sh
+cp out/beyond0lte-boot/boot.img tools/flash-kit/images/boot.img
+cp out/system/beyond0lte-system.img tools/flash-kit/images/system.img   # macOS: out/system/b1l-system.img
+cp out/ipsw/ios26-userdata.hfs.img tools/flash-kit/images/userdata.img
+```
+
+Then follow [installation.md](installation.md): `check-device.sh`, mandatory
+`backup-partitions.sh`, guarded `flash-images.sh` for BOOT/SYSTEM, and
+`tools/host/flash-chunked.sh` for the 32 GiB USERDATA image.
+
 ## Host parser checks
 
 ```sh
@@ -203,13 +288,13 @@ scripts/test-loader.sh
 The tests use AddressSanitizer and UndefinedBehaviorSanitizer. They validate
 the parser's malformed-image handling; they do not simulate XNU execution.
 
-## Build and flash loop (`tools/b1l`)
+## Build and flash loop (`tools/host`)
 
-`tools/b1l/b1l-build.sh NNNN SET [--mesa] [--no-libs] [--no-kernel]` runs one
+`tools/host/b1l-build.sh NNNN SET [--mesa] [--no-libs] [--no-kernel]` runs one
 whole build: Mesa (optional), the Metal libraries into `build-metal/SET`, the
 kernel, the BOOT image, the changed 4 MiB blocks of SYSTEM, then BOOT. Each
 stage is written to `$S10_PORT/progress/NNNN.status`, which
-`tools/b1l/watch-build.sh` displays live.
+`tools/host/watch-build.sh` displays live.
 
 The scripts read their locations from environment variables whose defaults
 match the original work folder; see [.env.example](../.env.example):

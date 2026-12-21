@@ -12,7 +12,7 @@ device dump (`docs/device-facts.md`).
 
 - Galaxy S10e **SM-G970F** (`beyond0lte`), bootloader unlocked, TWRP with root ADB.
 - `adb` (set `ADB` if it is not at the default path) and, if several devices are connected, `B2L_SERIAL`.
-- The three images: `boot.img`, `system.img`, `userdata.img` (see [build.md](build.md)).
+- The three images: `boot.img`, `system.img`, `userdata.img` (see [build.md](build.md), including the Linux/WSL builders under `tools/host/linux/` and the GPU userland `GRAPHICS_DIR`).
 - The phone's live DTB installed locally for the firmware build (never commit it):
 
   ```sh

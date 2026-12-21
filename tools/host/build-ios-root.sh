@@ -1,24 +1,32 @@
 #!/bin/bash
 # Build the 32 GiB case-sensitive Journaled HFS+ iOS 26 root for the S10 port,
-# following beyond2lte-ios/docs/ios-userspace-root.md. Run with sudo:
+# following docs/ios-userspace-root.md. Run with sudo:
 #
-#   sudo bash build-ios-root.sh
+#   sudo bash tools/host/build-ios-root.sh
 #
-# Reads the decrypted 23G90 images in ~/Developer/s10-port/ipsw-23G90 and writes
-# beyond2lte-ios/out/ipsw/ios26-userdata.hfs.img. Touches no phone.
+# Reads the decrypted 23G90 images in $S10_PORT/ipsw-23G90 (decrypting from
+# ~/Downloads/iPhone17,2_26.6.2_23G90_Restore.ipsw when needed) and writes
+# out/ipsw/ios26-userdata.hfs.img in this repository. Touches no phone.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 user_home=$(eval echo "~${SUDO_USER:-$USER}")
-port="$user_home/Developer/s10-port"
+port="${S10_PORT:-$user_home/Developer/s10-port}"
 ipsw="$port/ipsw-23G90"
-tools="$port/b1l-tools"
-repo="$port/beyond2lte-ios"
-python="$user_home/Developer/tools/mamba/envs/s10/bin/python3"
+repo="${B2L_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+tools="$repo/tools/host"
+python="${PY_ENV:-}"
+if [[ -z "$python" ]]; then
+  if [[ -x "$user_home/Developer/tools/mamba/envs/s10/bin/python3" ]]; then
+    python="$user_home/Developer/tools/mamba/envs/s10/bin/python3"
+  else
+    python=python3
+  fi
+fi
 out="$repo/out/ipsw"
 image="$out/ios26-userdata.hfs.img"
 log="$out/build-ios-root.log"
 
-mkdir -p "$out"
+mkdir -p "$out" "$repo/out/bin"
 # B1L-0250: an earlier image is kept, renamed with its date (nothing is deleted).
 if [[ -e "$image" ]]; then
   old="$image.before-$(date -r "$image" +%Y%m%d-%H%M)"
@@ -31,8 +39,8 @@ exec > >(tee "$log") 2>&1
 
 echo "== 0/7 decrypted IPSW images"
 if [[ ! -f "$ipsw/OS.dmg" || ! -f "$ipsw/SystemOS.dmg" || ! -f "$ipsw/AppOS.dmg" ]]; then
-  src="$user_home/Downloads/iPhone17,2_26.6.2_23G90_Restore.ipsw"
-  [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
+  src="${IPSW:-$user_home/Downloads/iPhone17,2_26.6.2_23G90_Restore.ipsw}"
+  [[ -f "$src" ]] || { echo "missing $src (set IPSW=...)" >&2; exit 1; }
   mkdir -p "$ipsw"
   unzip -o -q "$src" 094-95611-090.dmg.aea 094-96846-092.dmg.aea 094-96441-094.dmg -d "$ipsw"
   for pair in "094-95611-090:OS" "094-96846-092:SystemOS"; do
@@ -95,32 +103,54 @@ echo "== 5/7 prepare-ios-root.py (dry run, apply, verify)"
 "$python" -I "$repo/scripts/prepare-ios-root.py" "$root" --report "$out/prepare-report.json"
 "$python" -I "$repo/scripts/prepare-ios-root.py" "$root" --verify
 
-echo "== 5b/7 PAC translation (as B1L-0011/0012 did on the old root)"
-# static-work/out-0250: the original cache translated by nc-static apply (PACGA ABI v2, stub islands; corecrypto
-# excluded) plus the two MediaServices NOPs (B1L-0011); compared with static-work/orig: 2 unexpected changes, both
-# those NOPs (static-work/compare-0250.txt). Written in place: same size, inode and owner.
-cache_src="$port/static-work/out-0250"
-cache_orig="$port/static-work/orig"
-nc="$tools/static-translate/nc-static"
+echo "== 5b/7 PAC translation (B1L-0011/0012/0250)"
+orig="$repo/out/static-work/orig"; tr="$repo/out/static-work/out"
+nc="$repo/out/bin/nc-static"
 rel=private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
-[[ -d "$cache_src" && -d "$cache_orig" && -x "$nc" ]] || { echo "missing out-0250, orig or nc-static" >&2; exit 1; }
+cc -std=c11 -O2 -D_GNU_SOURCE -I"$repo/kernel/cache" -I"$repo/kernel/overlay/bsd/kern" \
+  "$repo/tools/host/static-translate/nc-static.c" "$repo/kernel/cache/b2l_cache_core.c" \
+  "$repo/kernel/cache/CacheSha.c" -o "$nc"
+rm -rf "$tr"; mkdir -p "$orig" "$tr"
+names=()
+for f in "$sysos/System/Library/Caches/com.apple.dyld"/dyld_shared_cache_arm64e*; do
+  [[ -f "$f" ]] || continue
+  base=$(basename "$f")
+  case "$base" in *.atlas|*.symbols) continue;; esac
+  cmp -s "$f" "$orig/$base" 2>/dev/null || cp "$f" "$orig/$base"
+  names+=("$base")
+done
+[[ ${#names[@]} -eq 84 ]] || { echo "expected 84 cache files, found ${#names[@]}" >&2; exit 1; }
+main_first=("$orig/dyld_shared_cache_arm64e")
+for name in "${names[@]}"; do
+  [[ "$name" == dyld_shared_cache_arm64e ]] || main_first+=("$orig/$name")
+done
+"$nc" apply "$tr" "${main_first[@]}"
+tr_files=()
+for f in "${main_first[@]}"; do tr_files+=("$tr/$(basename "$f")"); done
+# MediaServices objc_release on an error path (B1L-0011): exact targets checked by nop-call.
+"$nc" nop-call "${tr_files[@]}" -- 0x1ae8593f8 0x1b2571fe0
+"$nc" nop-call "${tr_files[@]}" -- 0x1ae85d7f0 0x1b2571ff0
+for name in "${names[@]}"; do
+  "$nc" compare "$orig/$name" "$tr/$name" > "$out/compare-$name.txt" 2>&1 || {
+    echo "compare reported differences for $name (see $out/compare-$name.txt)"; }
+done
 n=0
-for f in "$cache_src"/dyld_shared_cache_arm64e*; do
-  name=$(basename "$f"); dst="$root/$rel/$name"
+for name in "${names[@]}"; do
+  dst="$root/$rel/$name"
   [[ -f "$dst" ]] || { echo "missing target $name" >&2; exit 1; }
-  cmp -s "$cache_orig/$name" "$dst" || { echo "$name in the image is not the original cache" >&2; exit 1; }
+  cmp -s "$orig/$name" "$dst" || { echo "$name in the image is not the original cache" >&2; exit 1; }
   meta=$(stat -f '%u:%g %Lp %i' "$dst")
-  dd if="$f" of="$dst" bs=4m conv=notrunc 2>/dev/null
-  cmp -s "$f" "$dst" || { echo "verify failed: $name" >&2; exit 1; }
+  dd if="$tr/$name" of="$dst" bs=4m conv=notrunc 2>/dev/null
+  cmp -s "$tr/$name" "$dst" || { echo "verify failed: $name" >&2; exit 1; }
   [[ $(stat -f '%u:%g %Lp %i' "$dst") == "$meta" ]] || { echo "metadata changed: $name" >&2; exit 1; }
   n=$((n + 1))
 done
 echo "cache files translated: $n"
-echo "standalone arm64e Mach-O files (outside the cache and /private/var, plus the 50 staged apps the kernel"
-echo "moves to /Applications, B1L-0018/0024), in place"
+echo "standalone arm64e Mach-O files (outside the cache and /private/var, plus the staged apps the kernel moves to"
+echo "/Applications, B1L-0018/0024), in place"
 macho_files() {
   find "$root" -xdev -type f -size +8k ! -path '*/com.apple.dyld/*' ! -path "$root/private/var/*" -print0
-  find "$root/private/var/staged_system_apps" -xdev -type f -size +8k -print0
+  [[ ! -d "$root/private/var/staged_system_apps" ]] || find "$root/private/var/staged_system_apps" -xdev -type f -size +8k -print0
 }
 macho_files | xargs -0 "$nc" macho-apply | awk '/^macho-apply|^MACHO|^  /' | sort | uniq -c | sort -rn | head -20
 echo "check: no convertible words left"

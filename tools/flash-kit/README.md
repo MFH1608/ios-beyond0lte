@@ -31,9 +31,9 @@ Target: Exynos Galaxy S10e **SM-G970F** (`beyond0lte`). For the S10 / S10+ keep 
 
 | Image | How to get it |
 |-------|-------------------|
-| `boot.img` | `scripts/package-boot.py` (with `B2L_BOARD=beyond0lte`, default) |
-| `system.img` | `tools/host/build-system-image.sh` (contains the native cache + log) |
-| `userdata.img` | `tools/host/build-ios-root.sh` from the iOS 26 IPSW (iPhone 16 Pro Max) |
+| `boot.img` | `scripts/package-boot.py` (with `B2L_BOARD=beyond0lte`, default), or the CI artifact decrypted as in `docs/build.md` |
+| `system.img` | `tools/host/build-system-image.sh` on macOS, or `tools/host/linux/build-system-image.sh` on Linux/WSL (native cache + log, plus optional `GRAPHICS_DIR=out/graphics` and `WIFI_DIR`) |
+| `userdata.img` | `tools/host/build-ios-root.sh` (macOS) or `tools/host/linux/build-ios-root.sh` (Linux/WSL) from the iOS 26 23G90 IPSW |
 
 Then place them in `IMAGES_DIR` with the exact names: `boot.img`, `system.img`, `userdata.img`.
 
