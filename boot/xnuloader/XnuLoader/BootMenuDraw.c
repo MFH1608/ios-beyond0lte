@@ -215,6 +215,22 @@ void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t
     static const char *const keys[3][2] = { { "Vol +/-", "move" }, { "Touch / Bixby", "select" }, { "Any key", "stops the timer" } };
     int kx = margin + (compact ? 32 : 64);
     y = H - (compact ? 80 : 120) - 3 * ((int)big.h + footer_gap);
+    if (v->diag && v->diag[0]) {
+        /* Touchscreen diagnostic, one or two lines right above the key hints. Only drawn when the
+         * loader has something to report, so a working driver leaves the screen as it was. */
+        int lines = 1, dy;
+        for (const char *s = v->diag; *s; s++) if (*s == '\n' && lines < 2) lines++;
+        dy = y - lines * ((int)small.h + 6) - (compact ? 24 : 32);
+        for (const char *s = v->diag; *s && dy < y; ) {
+            char part[64];
+            unsigned k = 0;
+            while (*s && *s != '\n' && k < sizeof(part) - 1) part[k++] = *s++;
+            if (*s == '\n') s++;
+            part[k] = 0;
+            if (k) text(&c, &small, 1, margin, dy, part, DIM);
+            dy += (int)small.h + 6;
+        }
+    }
     for (unsigned i = 0; i < 3; i++, y += (int)big.h + footer_gap) {
         text(&c, &big, 1, kx, y, keys[i][0], TEXT);
         text(&c, &big, 1, kx + 14 * (int)big.w, y, keys[i][1], DIM);

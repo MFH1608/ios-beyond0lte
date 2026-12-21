@@ -14,9 +14,29 @@ reproduce the license notice.
 |---|---|
 | Volume + / Volume − | move up / down in the menu |
 | Power (short press, on release) | confirm |
-| Bixby | stop the countdown |
+| Bixby (Esc on the keypad) | confirm the highlighted item, also with a dead power button |
+| Touch | press highlights the card under the finger, releasing it confirms |
+| Any key | stops the countdown |
 | Volume − held at startup | menu without countdown |
-| Volume + held at startup | menu, cursor on "recovery" (still needs confirming with Power) |
+| Volume + held at startup | menu, cursor on "recovery" |
+
+## Touchscreen diagnostic
+
+The firmware has no serial console, so a touchscreen that does not come up is diagnosed from the menu
+screen itself: when `B2LTouchDxe` is missing, its revision differs, or its init, probe or transfers
+failed, the loader prints up to two dim lines above the key hints:
+
+```
+touch: init 2 probe 2 poll 2 dev 0000000000
+fs1 1f0ff00 fs2 30003e0 int 0 err 0 fail 4
+```
+
+`init`/`probe`/`poll` are the `EFI_STATUS` values of the HSI2C initialisation, the sec_ts probe and the
+last poll, `dev` the five device-ID bytes, and the second line repeats the HSI2C timing (`FS1`, `FS2`) and
+the last `INT`/`ERROR` registers the driver programmed, with the transfer failure count. A working driver
+draws nothing, so a clean menu means touch is alive. The same values are passed to XNU as
+`b2l,touch-status` in `/chosen`; the `B2LTouchTest` application (`beyond0ltePkg/Applications`, part of the
+component list but not of this firmware volume) prints every register when a firmware tree embeds it.
 
 Entries:
 

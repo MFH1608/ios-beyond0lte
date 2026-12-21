@@ -14,6 +14,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/UefiLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/PrintLib.h>
@@ -25,6 +26,7 @@
 #include "BootPayload.h"
 #include "BootMenuDraw.h"
 #include "BoardIdentity.h"
+#include "TouchDiagnostic.h"
 
 #ifndef B2L_MENU_TIMEOUT_S
 #define B2L_MENU_TIMEOUT_S 10       /* build option: -D B2L_MENU_TIMEOUT_S=n, 0 = no automatic boot */
@@ -148,6 +150,71 @@ TouchPoll (
     return FALSE;
 }
 
+/* This firmware has no serial console, so a touchscreen that does not work can only be diagnosed
+ * from a photo of the menu. Build one or two dim lines from B2LTouchDxe's diagnostic protocol and
+ * only when something failed: a healthy driver leaves the screen as it was. The second line carries
+ * the HSI2C timing and status registers the driver programmed, which is what a transfer timeout needs. */
+STATIC CHAR8 mDiag[160];
+STATIC CHAR8 mDiagShown[160];
+
+STATIC CONST CHAR8 *
+TouchDiagBuild(VOID)
+{
+    EFI_GUID Guid = { 0x47c2c225, 0x58af, 0x47aa, { 0xb7, 0xf0, 0xbc, 0x15, 0xd4, 0x34, 0xfa, 0x94 } };
+    B2L_TOUCH_DIAGNOSTIC_PROTOCOL *P = NULL;
+    B2L_TOUCH_DIAGNOSTIC_DATA D;
+    EFI_STATUS S;
+
+    mDiag[0] = 0;
+    S = gBS->LocateProtocol(&Guid, NULL, (VOID **)&P);
+    if (EFI_ERROR(S) || P == NULL) {
+        AsciiSPrint(mDiag, sizeof(mDiag), "touch: no driver (locate %x)", (UINT32)S);
+        return mDiag;
+    }
+    if (P->Revision != B2L_TOUCH_DIAGNOSTIC_REVISION || P->GetDiagnostic == NULL) {
+        AsciiSPrint(mDiag, sizeof(mDiag), "touch: driver revision %u", (UINT32)P->Revision);
+        return mDiag;
+    }
+    ZeroMem(&D, sizeof(D));
+    S = P->GetDiagnostic(P, &D);
+    if (EFI_ERROR(S)) {
+        AsciiSPrint(mDiag, sizeof(mDiag), "touch: diagnostic %x", (UINT32)S);
+        return mDiag;
+    }
+    if (!EFI_ERROR(D.InitStatus) && !EFI_ERROR(D.ProbeStatus) && !EFI_ERROR(D.PointerStatus) &&
+        D.TransferFailureCount == 0)
+        return mDiag;                                   /* working: nothing to report */
+    AsciiSPrint(mDiag, sizeof(mDiag), "touch: init %x probe %x poll %x dev %02x%02x%02x%02x%02x",
+                (UINT32)D.InitStatus, (UINT32)D.ProbeStatus, (UINT32)D.LastPollStatus,
+                (UINT32)D.DeviceId[0], (UINT32)D.DeviceId[1], (UINT32)D.DeviceId[2],
+                (UINT32)D.DeviceId[3], (UINT32)D.DeviceId[4]);
+    if (D.TransferFailureCount != 0) {
+        UINTN At = AsciiStrLen(mDiag);
+        if (At + 1 < sizeof(mDiag))
+            AsciiSPrint(mDiag + At, sizeof(mDiag) - At, "\nfs1 %x fs2 %x int %x err %x fail %u",
+                        (UINT32)D.TimingFs1, (UINT32)D.TimingFs2, (UINT32)D.LastIntStatusRaw,
+                        (UINT32)D.LastErrorStatusRaw, (UINT32)D.TransferFailureCount);
+    }
+    return mDiag;
+}
+
+/* TRUE when the diagnostic text changed, so the menu must be redrawn to show it. */
+STATIC BOOLEAN
+TouchDiagRefresh(VOID)
+{
+    CONST CHAR8 *Now = TouchDiagBuild();
+    UINTN I = 0;
+    BOOLEAN Same = TRUE;
+    for (; Now[I] || mDiagShown[I]; I++) {
+        if (Now[I] != mDiagShown[I]) { Same = FALSE; break; }
+        if (I + 1 >= sizeof(mDiagShown)) break;
+    }
+    if (Same) return FALSE;
+    for (I = 0; I < sizeof(mDiagShown) - 1 && Now[I]; I++) mDiagShown[I] = Now[I];
+    mDiagShown[I] = 0;
+    return TRUE;
+}
+
 /* Graphics when the GOP is there and the back buffer fits in memory; otherwise the firmware text console. */
 STATIC VOID
 Draw(CONST struct b2l_menu *Menu, UINT64 Now, CONST CHAR8 *Note, CONST CHAR8 *Status)
@@ -159,7 +226,8 @@ Draw(CONST struct b2l_menu *Menu, UINT64 Now, CONST CHAR8 *Note, CONST CHAR8 *St
         mPixels = AllocatePool((UINTN)mGop->Mode->Info->HorizontalResolution * mGop->Mode->Info->VerticalResolution * 4);
     if (mPixels) {
         UINT32 W = mGop->Mode->Info->HorizontalResolution, H = mGop->Mode->Info->VerticalResolution;
-        struct b2l_menu_view View = { Menu->selected, Left, B2L_MENU_TIMEOUT_S, Status, Note };
+        struct b2l_menu_view View = { Menu->selected, Left, B2L_MENU_TIMEOUT_S, Status, Note,
+                                      mDiagShown[0] ? mDiagShown : NULL };
         b2l_menu_render(mPixels, W, W, H, &View);
         if (!EFI_ERROR(mGop->Blt(mGop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)mPixels, EfiBltBufferToVideo, 0, 0, 0, 0, W, H, 0)))
             return;
@@ -168,9 +236,10 @@ Draw(CONST struct b2l_menu *Menu, UINT64 Now, CONST CHAR8 *Note, CONST CHAR8 *St
     Print(L"iOS 26 - %a\r\n\r\n", B2L_BOARD_PRODUCT);
     for (UINTN I = 0; I < B2L_MENU_COUNT; I++)
         Print(L" %s %s\r\n", I == Menu->selected ? L">" : L" ", mItems[I]);
-    Print(L"\r\nVolume +/-: move    Power: select    Bixby: stop the timer\r\n");
+    Print(L"\r\nVolume +/-: move    Touch/Bixby: select    Any key: stop the timer\r\n");
     if (Status) Print(L"%a\r\n", Status);
     else if (Left) Print(L"Booting iOS in %u s\r\n", Left);
+    if (mDiagShown[0]) Print(L"%a\r\n", mDiagShown);
     if (Note) Print(L"\r\n%a\r\n", Note);
 }
 
@@ -371,12 +440,14 @@ B2lBootMenu(CONST CHAR8 *Note, BOOLEAN NoCountdown)
     b2l_menu_init(&Menu, Remembered(), B2L_MENU_TIMEOUT_S * 1000u, Start, NowMs());
     Menu.default_macos = B2lBootDefaultMacos();
     if (Menu.default_macos && Start == B2L_START_NORMAL) Menu.selected = B2L_MENU_BOOT_MACOS;
+    (VOID)TouchDiagRefresh();
     Draw(&Menu, NowMs(), Note, NULL);
     for (;;) {
         enum b2l_menu_key Key = WaitKey(Timer, 100);
         BOOLEAN TouchRedraw = TouchPoll (&Menu, &Key);
         UINT64 Now = NowMs();
-        if (TouchRedraw && Key == B2L_KEY_NONE) { Draw(&Menu, Now, Note, NULL); continue; }
+        BOOLEAN DiagRedraw = TouchDiagRefresh();
+        if ((TouchRedraw || DiagRedraw) && Key == B2L_KEY_NONE) { Draw(&Menu, Now, Note, NULL); continue; }
         enum b2l_menu_action Action = b2l_menu_event(&Menu, Key, Now);
         if (Action == B2L_ACT_NONE) continue;
         if (Action == B2L_ACT_REDRAW) { Draw(&Menu, Now, Note, NULL); continue; }

@@ -96,7 +96,7 @@ STATIC B2L_TOUCH_DIAGNOSTIC_PROTOCOL  mDiagnostic = {
 };
 
 STATIC
-EFI_STATUS
+VOID
 EnableTouchPower (
   IN OUT B2L_TOUCH_CONTEXT  *Context
   )
@@ -109,7 +109,15 @@ EnableTouchPower (
                                         (VOID **)&Pmic
                                         );
   if (EFI_ERROR (Context->PowerProtocolStatus)) {
-    return Context->PowerProtocolStatus;
+    // The DT marks both rails regulator-boot-on, so S-Boot normally leaves
+    // them enabled.  A PMIC protocol failure must not hide the HSI2C probe:
+    // continue and let the diagnostic report both results.
+    DEBUG ((
+      DEBUG_WARN,
+      "B2LTouch: PMIC regulator protocol unavailable: %r\n",
+      Context->PowerProtocolStatus
+      ));
+    return;
   }
 
   // Stock DT maps tsp_io to S2MPS19 LDO19M and marks it boot-on.  The PMIC
@@ -121,10 +129,14 @@ EnableTouchPower (
                                       TRUE
                                       );
   if (EFI_ERROR (Context->PowerDvddStatus)) {
-    return Context->PowerDvddStatus;
+    DEBUG ((
+      DEBUG_WARN,
+      "B2LTouch: tsp_io LDO19 enable failed: %r\n",
+      Context->PowerDvddStatus
+      ));
+  } else {
+    gBS->Stall (B2L_TOUCH_DVDD_SETTLE_US);
   }
-
-  gBS->Stall (B2L_TOUCH_DVDD_SETTLE_US);
 
   // Stock DT maps tsp_avdd to LDO27M.  Enable only; never power-cycle it and
   // never disable either rail when leaving UEFI.
@@ -135,11 +147,14 @@ EnableTouchPower (
                                       TRUE
                                       );
   if (EFI_ERROR (Context->PowerAvddStatus)) {
-    return Context->PowerAvddStatus;
+    DEBUG ((
+      DEBUG_WARN,
+      "B2LTouch: tsp_avdd LDO27 enable failed: %r\n",
+      Context->PowerAvddStatus
+      ));
+  } else {
+    gBS->Stall (B2L_TOUCH_POWER_SETTLE_US);
   }
-
-  gBS->Stall (B2L_TOUCH_POWER_SETTLE_US);
-  return EFI_SUCCESS;
 }
 
 STATIC
@@ -585,15 +600,9 @@ B2LTouchEntry (
     return Status;
   }
 
-  mTouch.InitStatus = EnableTouchPower (&mTouch);
-  if (EFI_ERROR (mTouch.InitStatus)) {
-    DEBUG ((
-      DEBUG_ERROR,
-      "B2LTouch: touchscreen power enable failed: %r\n",
-      mTouch.InitStatus
-      ));
-    return EFI_SUCCESS;
-  }
+  /* S-Boot normally leaves tsp_io/tsp_avdd on (regulator-boot-on), so PMIC
+   * trouble is reported through the diagnostic protocol instead of aborting. */
+  EnableTouchPower (&mTouch);
 
   mTouch.InitStatus = B2LHsI2cInitialize ();
   Status = mTouch.InitStatus;
