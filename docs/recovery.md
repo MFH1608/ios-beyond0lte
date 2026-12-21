@@ -1,0 +1,209 @@
+# iOS-aware OrangeFox recovery (optional)
+
+The host flash kit (`tools/flash-kit/`) already writes BOOT/SYSTEM/USERDATA
+through `adb` in TWRP. This document covers an **optional** recovery rebuild
+that can also mount, check and flash the B2L HFS+/HFSX volumes from the phone
+itself, based on the OrangeFox trees:
+
+- `MFH1608/android_device_samsung_beyond0lte-ios` (`fox_12.1`)
+- `MFH1608/android_device_samsung_exynos9820-common-ios` (`fox_12.1`)
+
+The recovery is still Linux. It does not run iOS, and it cannot flash an IPSW.
+It prepares and inspects the partitions that the XNU/UEFI loader boots from.
+
+## What the shipped recovery lacks
+
+The prebuilt `Image` in the beyond0lte fork comes from LineageOS 23.2
+(`a412cfaf86b9`, `exynos9820-beyond0lte_defconfig`). Extracting its config with
+`scripts/extract-ikconfig` shows:
+
+```
+CONFIG_MODULES=y
+CONFIG_FUSE_FS=y
+# CONFIG_HFSPLUS_FS is not set
+# CONFIG_HFS_FS is not set
+```
+
+So the current recovery can write raw images with `dd`, but cannot mount or
+`fsck` the HFS+/HFSX filesystems used by B2L. That is the only hard blocker; the
+OrangeFox partition layout and UI already work.
+
+## Added here
+
+| Path | Purpose |
+| --- | --- |
+| `recovery/kernel/hfsplus.fragment` | `CONFIG_HFSPLUS_FS=y`, `CONFIG_HFSPLUS_FS_POSIX_ACL=y`, `CONFIG_NLS_UTF8=y` |
+| `recovery/kernel/build-image.sh` | Downloads/uses the pinned kernel, merges the fragment, builds `Image`, verifies HFS+ is built-in |
+| `tools/host/linux/build-recovery-tools.sh` | Cross-builds static aarch64 `mkfs.hfsplus`/`fsck.hfsplus` from hfsprogs with Zig's musl |
+| `recovery/root/system/bin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
+| `recovery/install-to-devicetree.sh` | Copies the ramdisk files, optional kernel and dependency update into a device tree |
+| `recovery/devicetree/README.md` | What does and does not need changing in the OrangeFox forks |
+
+No `BoardConfig.mk`, `device.mk`, `recovery.fstab`, partition table or GPT
+change is required: AOSP copies `$(TARGET_DEVICE_DIR)/recovery/root` into the
+recovery ramdisk (`core/Makefile`, `recovery_root_private`).
+
+## Host packages
+
+The kernel is built with clang/lld + LLVM binutils and needs `bc` (timeconst.h),
+`flex`/`bison` (dtc, genksyms), `perl`, and GNU make 4.3. On this CachyOS host
+`bc` and make 4.3 were installed under `~/.local` (no root); the system had
+`flex`, `bison`, `perl`, clang 23 and lld 23.
+
+`CONFIG_SYSTEM_TRUSTED_KEYRING` and `CONFIG_FS_VERITY_BUILTIN_SIGNATURES` are
+turned off in the fragment. Recovery does not use them, and with them on the
+build also compiles `scripts/extract-cert`, which no longer links against the
+OpenSSL 3.6+ package on this host (`ENGINE_*` was removed).
+
+Clang 23 also adds `-Wunused-but-set-global`, which the 4.14 vendor tree turns
+into an error in `bcmdhd_101_16/dhd_debug.c` (its Makefile appends `-Wall
+-Werror` after `KCFLAGS`). `build-image.sh` detects that flag, keeps the
+warning disabled for the rest of the tree, and removes `-Werror` only for that
+one object.
+
+## Kernel
+
+```sh
+# system clang/ld.lld/llvm-* by default
+recovery/kernel/build-image.sh
+# or the same AOSP clang used for the LineageOS build
+AOSP_CLANG=/path/to/prebuilts/clang/host/linux-x86/clang-r563880/bin \
+  recovery/kernel/build-image.sh
+```
+
+The kernel Makefile is 4.14 and must be driven by **GNU make 4.3**. Make 4.4
+exports recursive variables to `$(shell ...)` too (GNU make bug #64746), and
+`KERNELRELEASE`/`ANDROID_VERSION` then expand exponentially during parsing: the
+build appears to hang before compiling anything. With make 4.4 or newer,
+`build-image.sh` auto-selects `~/.local/make-4.3/bin/make` if present and
+otherwise stops with the instructions below. On this Arch/CachyOS host (make
+4.4.1) make 4.3 was built locally:
+
+```sh
+curl -fLO https://ftp.gnu.org/gnu/make/make-4.3.tar.gz
+tar xf make-4.3.tar.gz && cd make-4.3
+./configure --prefix="$HOME/.local/make-4.3" && make -j"$(nproc)" && make install
+cd -
+MAKE_BIN="$HOME/.local/make-4.3/bin/make" recovery/kernel/build-image.sh
+```
+
+The script:
+
+1. fetches `LineageOS/android_kernel_samsung_exynos9820` at
+   `a412cfaf86b980ce35cae96a35f678c8ea551575` (unless `KERNEL_SRC` is set),
+2. runs `exynos9820-beyond0lte_defconfig`, appends
+   `recovery/kernel/hfsplus.fragment` and `olddefconfig`,
+3. refuses to continue unless `.config` keeps `CONFIG_HFSPLUS_FS=y` and
+   `CONFIG_NLS_UTF8=y`,
+4. builds `Image` and checks `fs/hfsplus/built-in.a` and
+   `hfsplus_fill_super` in `System.map`,
+5. copies the result to `out/recovery/Image`.
+
+`prebuilt/dtbo.img` is unchanged. The recovery partition is 67,633,152 bytes;
+the generated `Image` and the existing ramdisk must still fit. The first build
+(2026-12-21, clang 23.1.7) produced a 47,114,264-byte `Image`, 24,576 bytes
+larger than the shipped `prebuilt/Image`, leaving 20,518,888 bytes for the
+ramdisk. See `docs/journal/build-0106.md`.
+
+## Static HFS+ tools
+
+```sh
+tools/host/linux/build-recovery-tools.sh
+# -> out/recovery/root/system/bin/{mkfs.hfsplus,fsck.hfsplus}
+```
+
+These are aarch64 static ELF binaries (musl + compiler-rt, no shared libraries),
+built from `diskdev_cmds-540.1.linux3` with the Fedora patches plus local fixes:
+
+- HFSX `kHFSHasFolderCountMask` is set on Linux, as macOS does, otherwise
+  `fsck.hfsplus` rejects a `mkfs.hfsplus -s` volume;
+- the OpenSSL SHA-1 used to seed the volume UUID is replaced with a small
+  built-in SHA-1;
+- minimal `uuid_t`/`uuid_string_t` types replace libuuid;
+- `__P`, `u_char`, `__va_copy` and `VERSION` compatibility for musl.
+
+Zig is used only as a cross compiler (`zig cc -target aarch64-linux-musl`);
+the wheel is cached in `~/.cache/b2l-recovery/zigvenv` when `zig` is not
+installed.
+
+## Install into the device tree
+
+```sh
+recovery/install-to-devicetree.sh ~/fox_12.1/device/samsung/beyond0lte \
+  --kernel out/recovery/Image --dependencies
+```
+
+Then build the recovery as usual:
+
+```sh
+cd ~/fox_12.1
+export FOX_BUILD_DEVICE=beyond0lte
+source build/envsetup.sh
+lunch twrp_beyond0lte-eng
+mka adbd recoveryimage
+```
+
+## On the phone
+
+```sh
+b2l-ios status          # model, sda14/sda25/sda31, HFS/ext4/f2fs, mounts
+b2l-ios fsck system     # fsck.hfsplus -f -n, read-only
+b2l-ios mount system    # read-only at /mnt/b2l-ios/system
+b2l-ios umount system
+b2l-ios flash system /external_sd/system.img
+```
+
+Repair and read-write mounts are opt-in:
+
+```sh
+B2L_CONFIRM_REPAIR=yes b2l-ios fsck userdata repair
+B2L_CONFIRM_RW=yes     b2l-ios mount userdata rw
+```
+
+The Linux `hfsplus` driver does not replay the HFS+ journal. The B2L firmware
+owns these volumes; mount read-write only after a clean unmount, and prefer the
+read-only mount for inspection.
+
+## Guards
+
+`b2l-ios` is deliberately narrow:
+
+- only `boot`, `system`, `userdata` are accepted, resolved through
+  `/dev/block/by-name` and checked against `/dev/block/sda14`, `sda25`, `sda31`
+  and their exact sizes (57,671,680 / 5,976,883,200 / 119,126,622,208 bytes);
+- model must be `SM-G970F` by default (`B2L_MODEL` overrides; the beyond0lte
+  variants are accepted with `B2L_ALLOW_MODEL=1`);
+- a mounted partition is never written;
+- `boot` requires the Android `ANDROID!` magic, `system`/`userdata` require an
+  HFS+/HFSX volume header at offset 1024 and 4 MiB alignment, so an Android
+  ext4/f2fs image cannot be written by mistake (`B2L_ALLOW_ANY_IMAGE=yes`
+  bypasses this only when explicitly set);
+- large images are written in verified 256 MiB chunks; a chunk that already
+  matches is skipped, so an interrupted flash can be rerun;
+- every written chunk is read back through `drop_caches` and compared by
+  SHA-256; `boot` is hashed end to end;
+- no command can repartition, change GPT, or name EFS/keydata/keyrefuge.
+
+The host kit remains the primary flashing path; `b2l-ios flash` is for recovery
+images stored on external SD/USB, where pushing a 5.9 GiB image through `adb`
+and `/tmp` is impractical.
+
+## Test plan
+
+1. Build the tools and kernel, install into the device tree, build the recovery
+   and check the image size stays under 67,633,152 bytes.
+2. Only with explicit approval, flash the built recovery image to the phone's
+   recovery partition using Heimdall/TWRP (verify the recovery partition name
+   and size first; never repartition). This is separate from the guarded
+   BOOT/SYSTEM/USERDATA flash kit.
+3. In recovery, before any write:
+   - `b2l-ios status` must report `HFSX (case-sensitive)` for USERDATA and
+     `HFS+` for SYSTEM once the iOS images are flashed;
+   - `b2l-ios fsck system` and `b2l-ios fsck userdata` must complete;
+   - mount read-only and list the root;
+   - try `b2l-ios flash boot` with a known boot image and verify the readback.
+4. Only then use `b2l-ios flash system`/`userdata` for a real image, or keep
+   using the host chunked flasher.
+
+Until that sequence is run on the phone, the recovery build is prepared but not
+device-validated.

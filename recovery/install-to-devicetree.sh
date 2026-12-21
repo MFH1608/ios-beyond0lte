@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-2-Clause
+# Install the B2L iOS recovery additions into a beyond0lte OrangeFox device tree
+# (e.g. a checkout of MFH1608/android_device_samsung_beyond0lte-ios).
+#
+#   recovery/install-to-devicetree.sh DEVICE_TREE
+#   recovery/install-to-devicetree.sh DEVICE_TREE --kernel out/recovery/Image
+#   recovery/install-to-devicetree.sh DEVICE_TREE --dependencies
+#
+# Copies recovery/root (b2l-ios + the static HFS+ tools if built), optionally
+# replaces prebuilt/Image with the HFS+-enabled kernel, and optionally points
+# twrp.dependencies at the MFH1608 common fork. Nothing else is modified.
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() {
+  echo "usage: $0 DEVICE_TREE [--kernel IMAGE] [--dependencies]" >&2
+  exit 2
+}
+[[ $# -ge 1 ]] || usage
+dest=$(cd "$1" 2>/dev/null && pwd) || { echo "no such directory: $1" >&2; exit 1; }
+shift
+kernel=
+dependencies=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --kernel) [[ $# -ge 2 ]] || usage; kernel=$2; shift 2 ;;
+    --dependencies) dependencies=1; shift ;;
+    *) usage ;;
+  esac
+done
+
+[[ -f "$dest/AndroidProducts.mk" && -f "$dest/twrp_beyond0lte.mk" ]] || {
+  echo "$dest does not look like the beyond0lte device tree" >&2
+  exit 1
+}
+grep -q 'beyond0lte' "$dest/AndroidProducts.mk" || {
+  echo "$dest/AndroidProducts.mk does not mention beyond0lte" >&2
+  exit 1
+}
+
+mkdir -p "$dest/recovery/root/system/bin"
+install -m755 "$repo/recovery/root/system/bin/b2l-ios" "$dest/recovery/root/system/bin/b2l-ios"
+for b in mkfs.hfsplus fsck.hfsplus; do
+  for src in "$repo/recovery/root/system/bin/$b" "$repo/out/recovery/root/system/bin/$b"; do
+    if [[ -f "$src" ]]; then
+      install -m755 "$src" "$dest/recovery/root/system/bin/$b"
+      echo "installed $b"
+      break
+    fi
+  done
+  [[ -f "$dest/recovery/root/system/bin/$b" ]] || {
+    echo "warning: $b not built yet; run tools/host/linux/build-recovery-tools.sh" >&2
+  }
+done
+echo "installed b2l-ios into $dest/recovery/root/system/bin"
+
+if [[ -n "$kernel" ]]; then
+  [[ -f "$kernel" ]] || { echo "missing kernel image: $kernel" >&2; exit 1; }
+  install -m644 "$kernel" "$dest/prebuilt/Image"
+  echo "replaced $dest/prebuilt/Image ($(stat -c %s "$dest/prebuilt/Image") bytes, sha256 $(sha256sum "$dest/prebuilt/Image" | cut -d' ' -f1))"
+fi
+
+if [[ "$dependencies" == 1 ]]; then
+  cat > "$dest/twrp.dependencies" <<'EOF'
+[
+  {
+    "repository": "MFH1608/android_device_samsung_exynos9820-common-ios",
+    "target_path": "device/samsung/exynos9820-common",
+    "branch": "fox_12.1"
+  }
+]
+EOF
+  echo "updated $dest/twrp.dependencies -> MFH1608 common fork"
+fi
+
+cat <<EOF
+
+next in the OrangeFox fox_12.1 tree:
+  1. put this checkout at device/samsung/beyond0lte
+  2. clone MFH1608/android_device_samsung_exynos9820-common-ios -b fox_12.1 \\
+       to device/samsung/exynos9820-common
+  3. copy recovery/root/system/bin/{fsck.hfsplus,mkfs.hfsplus} into the checkout if not present
+  4. export FOX_BUILD_DEVICE=beyond0lte; source build/envsetup.sh; lunch twrp_beyond0lte-eng
+  5. mka adbd recoveryimage
+EOF

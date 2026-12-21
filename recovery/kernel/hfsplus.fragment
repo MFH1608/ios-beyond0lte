@@ -1,0 +1,11 @@
+# HFS+/HFSX support for the OrangeFox/TWRP recovery kernel (beyond0lte).
+# Merged into exynos9820-beyond0lte_defconfig by recovery/kernel/build-image.sh.
+CONFIG_HFSPLUS_FS=y
+CONFIG_HFSPLUS_FS_POSIX_ACL=y
+CONFIG_NLS_UTF8=y
+
+# Recovery does not use fs-verity builtin signatures or an in-kernel trusted
+# keyring. SYSTEM_TRUSTED_KEYRING builds scripts/extract-cert, whose ENGINE_*
+# calls no longer link against OpenSSL 3.6+ on the build host.
+# CONFIG_FS_VERITY_BUILTIN_SIGNATURES is not set
+# CONFIG_SYSTEM_TRUSTED_KEYRING is not set

@@ -299,6 +299,9 @@ Then follow [installation.md](installation.md): `check-device.sh`, mandatory
 `backup-partitions.sh`, guarded `flash-images.sh` for BOOT/SYSTEM, and
 `tools/host/flash-chunked.sh` for the 32 GiB USERDATA image.
 
+An optional OrangeFox recovery rebuild that can mount, `fsck` and flash the
+HFS+ volumes from the phone itself is described in [recovery.md](recovery.md).
+
 ## Host parser checks
 
 ```sh

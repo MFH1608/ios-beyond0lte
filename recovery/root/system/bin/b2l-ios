@@ -1,0 +1,359 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# b2l-ios — inspect, check, mount and flash the B2L iOS HFS+ partitions from
+# OrangeFox/TWRP on the Galaxy S10e (beyond0lte, SM-G970F).
+#
+# Read-only by default. Writes require an explicit subcommand and pass model,
+# partition, size, mount-state and image-magic guards. Only BOOT, SYSTEM and
+# USERDATA can ever be named; nothing repartitions or touches GPT/EFS.
+#
+#   b2l-ios status
+#   b2l-ios fsck system|userdata [check|repair]
+#   b2l-ios mount system|userdata [ro|rw]
+#   b2l-ios umount system|userdata
+#   b2l-ios flash boot|system|userdata IMAGE
+#
+# Environment:
+#   B2L_MODEL       expected model (default SM-G970F)
+#   B2L_ALLOW_MODEL allow any of the beyond0lte models when set to 1
+#   B2L_CONFIRM_REPAIR=yes  required for `fsck ... repair`
+#   B2L_CONFIRM_RW=yes      required for `mount ... rw`
+#   B2L_ALLOW_ANY_IMAGE=yes skip the HFS+/ANDROID! image-magic guard (discouraged)
+
+PROG=b2l-ios
+FSCK=/system/bin/fsck.hfsplus
+MKFS=/system/bin/mkfs.hfsplus
+MNT_ROOT=/mnt/b2l-ios
+
+BOOT_BLK=/dev/block/sda14
+BOOT_BYTES=57671680
+SYSTEM_BLK=/dev/block/sda25
+SYSTEM_BYTES=5976883200
+USERDATA_BLK=/dev/block/sda31
+USERDATA_BYTES=119126622208
+
+usage() {
+  cat <<'EOF'
+usage: b2l-ios COMMAND [ARGS]
+
+  status                      model, partitions, detected filesystems, mounts
+  fsck NAME [check|repair]    run fsck.hfsplus on system or userdata (default check)
+  mount NAME [ro|rw]          mount system or userdata under /mnt/b2l-ios (default ro)
+  umount NAME                 unmount system or userdata
+  flash NAME IMAGE            write IMAGE to boot, system or userdata (guarded)
+
+Only BOOT (sda14), SYSTEM (sda25) and USERDATA (sda31) are accepted.
+fsck repair needs B2L_CONFIRM_REPAIR=yes; mount rw needs B2L_CONFIRM_RW=yes.
+EOF
+}
+
+die() { echo "$PROG: error: $*" >&2; return 1; }
+
+check_model() {
+  want=${B2L_MODEL:-SM-G970F}
+  got=$(getprop ro.boot.em.model 2>/dev/null | tr -d '\r')
+  if [ -n "$want" ] && [ "$got" != "$want" ]; then
+    if [ "${B2L_ALLOW_MODEL:-0}" = 1 ]; then
+      case "$got" in
+        SM-G970F|SM-G970F/DS|SM-G970N) ;;
+        *) die "unexpected model '$got' (expected $want or a beyond0lte model)"; return 1 ;;
+      esac
+    else
+      die "unexpected model '$got' (expected $want); set B2L_MODEL to override"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Prints the verified block device for NAME, or nothing on failure.
+resolve_part() {
+  case "$1" in
+    boot)     rp_name=boot;     rp_blk=$BOOT_BLK;     rp_bytes=$BOOT_BYTES ;;
+    system)   rp_name=system;   rp_blk=$SYSTEM_BLK;   rp_bytes=$SYSTEM_BYTES ;;
+    userdata) rp_name=userdata; rp_blk=$USERDATA_BLK; rp_bytes=$USERDATA_BYTES ;;
+    *) die "unknown partition '$1' (allowed: boot system userdata)"; return 1 ;;
+  esac
+  rp_link=/dev/block/by-name/$rp_name
+  [ -e "$rp_link" ] || { die "$rp_link not found"; return 1; }
+  rp_got=$(readlink -f "$rp_link" 2>/dev/null | tr -d '\r')
+  [ "$rp_got" = "$rp_blk" ] || { die "$rp_name -> $rp_got (expected $rp_blk)"; return 1; }
+  rp_size=$(blockdev --getsize64 "$rp_blk" 2>/dev/null | tr -d '\r')
+  [ "$rp_size" = "$rp_bytes" ] || { die "$rp_name size $rp_size != expected $rp_bytes"; return 1; }
+  echo "$rp_blk"
+}
+
+is_mounted() {
+  im_dev=$1
+  for im_src in $(awk '$1 ~ /^\/dev\// {print $1}' /proc/mounts 2>/dev/null); do
+    if [ "$(readlink -f "$im_src" 2>/dev/null)" = "$im_dev" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# magic_hex DEVICE OFFSET LENGTH
+magic_hex() {
+  if command -v od >/dev/null 2>&1; then
+    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | od -An -tx1 | tr -d ' \n\r'
+  elif command -v hexdump >/dev/null 2>&1; then
+    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | hexdump -v -e '1/1 "%02x"' | tr -d ' \n\r'
+  fi
+}
+
+fs_type() {
+  ft_m=$(magic_hex "$1" 1024 2)
+  case "$ft_m" in
+    482b) echo "HFS+"; return 0 ;;
+    4858) echo "HFSX (case-sensitive)"; return 0 ;;
+  esac
+  ft_m=$(magic_hex "$1" 1080 2)
+  if [ "$ft_m" = "53ef" ]; then echo "ext4 (Android)"; return 0; fi
+  ft_m=$(magic_hex "$1" 1024 4)
+  if [ "$ft_m" = "f2f52010" ]; then echo "f2fs"; return 0; fi
+  echo "unknown"
+}
+
+is_hfs() {
+  case "$1" in
+    HFS+*|HFSX*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+ensure_hfsplus() {
+  if grep -qw hfsplus /proc/filesystems 2>/dev/null; then
+    return 0
+  fi
+  for eh_ko in /system/lib/modules/hfsplus.ko /lib/modules/hfsplus.ko \
+               /vendor/lib/modules/hfsplus.ko /sbin/hfsplus.ko; do
+    if [ -f "$eh_ko" ]; then
+      insmod "$eh_ko" 2>/dev/null && break
+    fi
+  done
+  grep -qw hfsplus /proc/filesystems 2>/dev/null || {
+    die "kernel has no hfsplus support (build Image with CONFIG_HFSPLUS_FS=y)"
+    return 1
+  }
+}
+
+require_tool() {
+  [ -x "$1" ] || { die "missing $1 (build with tools/host/linux/build-recovery-tools.sh)"; return 1; }
+}
+
+cmd_status() {
+  echo "== B2L iOS recovery status"
+  echo "model:      $(getprop ro.boot.em.model 2>/dev/null | tr -d '\r')"
+  echo "bootloader: $(getprop ro.boot.bootloader 2>/dev/null | tr -d '\r')"
+  echo "root:       $(id -u 2>/dev/null)"
+  if grep -qw hfsplus /proc/filesystems 2>/dev/null; then
+    echo "hfsplus:    kernel"
+  else
+    echo "hfsplus:    absent (rebuild recovery Image with CONFIG_HFSPLUS_FS=y)"
+  fi
+  for st_name in boot system userdata; do
+    st_dev=$(resolve_part "$st_name" 2>/dev/null)
+    if [ -z "$st_dev" ]; then
+      echo "$st_name:     guard failed"
+      continue
+    fi
+    st_fs=$(fs_type "$st_dev")
+    if is_mounted "$st_dev"; then st_mnt=mounted; else st_mnt=unmounted; fi
+    echo "$st_name:     $st_dev $(blockdev --getsize64 "$st_dev") bytes, $st_fs, $st_mnt"
+  done
+  if [ -x "$FSCK" ]; then echo "fsck.hfsplus: $FSCK"; else echo "fsck.hfsplus: missing"; fi
+  if [ -x "$MKFS" ]; then echo "mkfs.hfsplus: $MKFS"; else echo "mkfs.hfsplus: missing"; fi
+}
+
+cmd_fsck() {
+  cf_name=$1
+  cf_mode=${2:-check}
+  case "$cf_name" in system|userdata) ;; *) die "fsck only accepts system or userdata"; return 1 ;; esac
+  case "$cf_mode" in check|repair) ;; *) die "unknown fsck mode '$cf_mode'"; return 1 ;; esac
+  check_model || return 1
+  require_tool "$FSCK" || return 1
+  cf_dev=$(resolve_part "$cf_name") || return 1
+  cf_fs=$(fs_type "$cf_dev")
+  is_hfs "$cf_fs" || { die "$cf_name is $cf_fs, not HFS+/HFSX"; return 1; }
+  is_mounted "$cf_dev" && { die "$cf_name is mounted; unmount it first"; return 1; }
+  if [ "$cf_mode" = repair ]; then
+    [ "${B2L_CONFIRM_REPAIR:-}" = yes ] || {
+      die "repair writes to $cf_name; set B2L_CONFIRM_REPAIR=yes to proceed"
+      return 1
+    }
+    echo "repairing $cf_name ($cf_dev, $cf_fs)..."
+    "$FSCK" -f -y "$cf_dev"
+  else
+    echo "checking $cf_name ($cf_dev, $cf_fs), read-only..."
+    "$FSCK" -f -n "$cf_dev"
+  fi
+}
+
+cmd_mount() {
+  cm_name=$1
+  cm_mode=${2:-ro}
+  case "$cm_name" in system|userdata) ;; *) die "mount only accepts system or userdata"; return 1 ;; esac
+  case "$cm_mode" in ro|rw) ;; *) die "mount mode must be ro or rw"; return 1 ;; esac
+  check_model || return 1
+  ensure_hfsplus || return 1
+  cm_dev=$(resolve_part "$cm_name") || return 1
+  cm_fs=$(fs_type "$cm_dev")
+  is_hfs "$cm_fs" || { die "$cm_name is $cm_fs, not HFS+/HFSX"; return 1; }
+  cm_mnt=$MNT_ROOT/$cm_name
+  mkdir -p "$cm_mnt" || return 1
+  if is_mounted "$cm_dev"; then
+    die "$cm_name is already mounted (see /proc/mounts)"
+    return 1
+  fi
+  if [ "$cm_mode" = rw ]; then
+    [ "${B2L_CONFIRM_RW:-}" = yes ] || {
+      die "rw mount can corrupt a journaled HFS+ volume; set B2L_CONFIRM_RW=yes"
+      return 1
+    }
+    if [ -x "$FSCK" ]; then
+      echo "pre-mount read-only check of $cm_name..."
+      "$FSCK" -f -n "$cm_dev" || {
+        die "fsck reports errors; run 'b2l-ios fsck $cm_name repair' before rw mount"
+        return 1
+      }
+    fi
+    echo "WARNING: the Linux hfsplus driver does not replay the HFS+ journal."
+    echo "         Use rw only after a clean unmount; the B2L firmware owns the volume."
+    mount -t hfsplus -o rw,nosuid,nodev,noatime "$cm_dev" "$cm_mnt"
+  else
+    mount -t hfsplus -o ro,nosuid,nodev,noatime "$cm_dev" "$cm_mnt"
+  fi
+}
+
+cmd_umount() {
+  cu_name=$1
+  case "$cu_name" in system|userdata) ;; *) die "umount only accepts system or userdata"; return 1 ;; esac
+  cu_mnt=$MNT_ROOT/$cu_name
+  if mountpoint -q "$cu_mnt" 2>/dev/null || grep -q " $cu_mnt " /proc/mounts 2>/dev/null; then
+    umount "$cu_mnt" || { die "umount $cu_mnt failed"; return 1; }
+    echo "unmounted $cu_mnt"
+  else
+    echo "$cu_mnt is not mounted"
+  fi
+}
+
+# Write IMAGE to DEVICE and verify the written bytes.
+cmd_write() {
+  cw_dev=$1
+  cw_img=$2
+  cw_size=$3
+  cw_name=$4
+  if [ "$cw_name" = boot ]; then
+    echo "writing boot ($cw_size bytes) to $cw_dev..."
+    dd if="$cw_img" of="$cw_dev" bs=4096 conv=fsync 2>/dev/null || {
+      die "dd to $cw_dev failed"
+      return 1
+    }
+    sync
+    cw_want=$(sha256sum "$cw_img" | cut -d' ' -f1)
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+    cw_have=$(head -c "$cw_size" "$cw_dev" | sha256sum | cut -d' ' -f1)
+    if [ "$cw_have" != "$cw_want" ]; then
+      die "readback mismatch for boot ($cw_have != $cw_want)"
+      return 1
+    fi
+    echo "boot written and verified ($cw_want)"
+    return 0
+  fi
+
+  # SYSTEM/USERDATA: 256 MiB chunks, each written and read back. A chunk that
+  # already matches is skipped, so an interrupted flash can be rerun.
+  cw_bs=4194304
+  cw_per=64
+  cw_chunk=$((cw_bs * cw_per))
+  cw_blocks=$((cw_size / cw_bs))
+  cw_count=$(( (cw_blocks + cw_per - 1) / cw_per ))
+  cw_i=0
+  while [ "$cw_i" -lt "$cw_count" ]; do
+    cw_skip=$((cw_i * cw_per))
+    cw_n=$cw_per
+    if [ $(( (cw_i + 1) * cw_per )) -gt "$cw_blocks" ]; then
+      cw_n=$((cw_blocks - cw_skip))
+    fi
+    cw_want=$(dd if="$cw_img" bs="$cw_bs" skip="$cw_skip" count="$cw_n" 2>/dev/null | sha256sum | cut -d' ' -f1)
+    cw_have=$(dd if="$cw_dev" bs="$cw_bs" skip="$cw_skip" count="$cw_n" 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [ "$cw_have" = "$cw_want" ]; then
+      echo "chunk $((cw_i + 1))/$cw_count already matches"
+      cw_i=$((cw_i + 1))
+      continue
+    fi
+    echo "chunk $((cw_i + 1))/$cw_count -> $cw_dev"
+    dd if="$cw_img" of="$cw_dev" bs="$cw_bs" skip="$cw_skip" seek="$cw_skip" \
+       count="$cw_n" conv=notrunc,fsync 2>/dev/null || {
+      die "dd chunk $((cw_i + 1)) failed"
+      return 1
+    }
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+    cw_have=$(dd if="$cw_dev" bs="$cw_bs" skip="$cw_skip" count="$cw_n" 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [ "$cw_have" != "$cw_want" ]; then
+      die "readback mismatch at chunk $((cw_i + 1)) ($cw_have != $cw_want)"
+      return 1
+    fi
+    cw_i=$((cw_i + 1))
+  done
+  echo "$cw_name written and verified ($cw_size bytes)"
+  return 0
+}
+
+cmd_flash() {
+  cfl_name=$1
+  cfl_img=$2
+  [ -n "$cfl_name" ] && [ -n "$cfl_img" ] || { usage; return 1; }
+  check_model || return 1
+  [ -f "$cfl_img" ] || { die "image not found: $cfl_img"; return 1; }
+  cfl_dev=$(resolve_part "$cfl_name") || return 1
+  is_mounted "$cfl_dev" && { die "$cfl_name is mounted; unmount it first"; return 1; }
+  cfl_size=$(stat -c %s "$cfl_img" 2>/dev/null | tr -d '\r')
+  [ -n "$cfl_size" ] || { die "cannot stat $cfl_img"; return 1; }
+  cfl_part=$(blockdev --getsize64 "$cfl_dev" 2>/dev/null | tr -d '\r')
+  [ "$cfl_size" -le "$cfl_part" ] || {
+    die "image ($cfl_size) is larger than $cfl_name ($cfl_part)"
+    return 1
+  }
+
+  # Image-magic guard: refuse an Android boot image in system/userdata or a
+  # filesystem image in boot.
+  cfl_magic=$(magic_hex "$cfl_img" 0 8)
+  if [ "$cfl_name" = boot ]; then
+    if [ "$cfl_magic" != "414e44524f494421" ] && [ "${B2L_ALLOW_ANY_IMAGE:-0}" != yes ]; then
+      die "$cfl_img is not an Android boot image (missing ANDROID! magic)"
+      return 1
+    fi
+  else
+    cfl_sig=$(magic_hex "$cfl_img" 1024 2)
+    if [ "$cfl_sig" != "482b" ] && [ "$cfl_sig" != "4858" ] && [ "${B2L_ALLOW_ANY_IMAGE:-0}" != yes ]; then
+      die "$cfl_img has no HFS+/HFSX volume header at offset 1024; refusing to overwrite $cfl_name"
+      return 1
+    fi
+    if [ $((cfl_size % 4194304)) -ne 0 ]; then
+      die "$cfl_img is not 4 MiB aligned"
+      return 1
+    fi
+  fi
+
+  echo "flashing $cfl_img ($cfl_size bytes) to $cfl_name ($cfl_dev)"
+  cmd_write "$cfl_dev" "$cfl_img" "$cfl_size" "$cfl_name"
+}
+
+main() {
+  m_cmd=${1:-help}
+  [ $# -gt 0 ] && shift
+  case "$m_cmd" in
+    status|info) cmd_status ;;
+    fsck) cmd_fsck "$@" ;;
+    mount) cmd_mount "$@" ;;
+    umount|unmount) cmd_umount "$@" ;;
+    flash) cmd_flash "$@" ;;
+    help|-h|--help) usage ;;
+    *) die "unknown command '$m_cmd'"; usage; return 1 ;;
+  esac
+}
+
+main "$@"
