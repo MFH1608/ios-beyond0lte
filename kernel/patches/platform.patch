@@ -2,11 +2,12 @@ diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 index 559a9db..2090cfa 100644
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -32,8 +32,66 @@
+@@ -32,8 +32,67 @@
   * Version 2.0.
   */
  
 +#include <pexpert/arm64/board_config.h>
++#include "Kernel/arm/b2l_board_config.h"
 +
  const char * gIOKernelConfigTables =
      "("
@@ -14,7 +15,7 @@ index 559a9db..2090cfa 100644
 +    "   {"
 +    "     'IOClass' = B2LPlatformExpert;"
 +    "     'IOProviderClass' = IOPlatformExpertDevice;"
-+    "     'IONameMatch' = 'samsung,beyond2lte';"
++    "     'IONameMatch' = '" B2L_BOARD_DT_COMPAT "';"
 +    "     'IOProbeScore' = 10000:32;"
 +    "   },"
 +    "   {"
@@ -35,7 +36,7 @@ index 559a9db..2090cfa 100644
 +    "   {"
 +    "     'IOClass' = AppleCLCD;"
 +    "     'IOProviderClass' = IOPlatformDevice;"
-+    "     'IONameMatch' = 'samsung,beyond2lte-display';"
++    "     'IONameMatch' = '" B2L_BOARD_DT_COMPAT "-display';"
 +    "   },"
 +    "   {"
 +    "     'IOClass' = B2LHIDButtons;"
