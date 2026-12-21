@@ -49,7 +49,7 @@ for name in $IMAGES; do
     echo "   Génère l'image avec la chaîne de build, puis place-la ici."
     exit 1
   fi
-  echo "Trouvé : $img ($(stat -f %z "$IMAGES_DIR/$img" 2>/dev/null || stat -c %s "$IMAGES_DIR/$img") octets)"
+  echo "Trouvé : $img ($(stat -c %s "$IMAGES_DIR/$img" 2>/dev/null || stat -f %z "$IMAGES_DIR/$img") octets)"
 done
 
 # 3. Fonction de garde pour une écriture sur une partition
@@ -84,7 +84,7 @@ flash_one() {
   fi
 
   local img_size
-  img_size=$(stat -f %z "$img" 2>/dev/null || stat -c %s "$img")
+  img_size=$(stat -c %s "$img" 2>/dev/null || stat -f %z "$img")
   if (( img_size > expected_size )); then
     echo "  ABANDON : image ($img_size) plus grande que la partition ($expected_size)"
     return 1
@@ -108,13 +108,14 @@ flash_one() {
     return 1
   fi
 
-  # Écriture dd
-  echo "  Écriture dd vers $blk..."
-  $ADB shell "dd if=/tmp/b1l-flash.img of=$blk bs=4096 conv=fsync && sync && rm -f /tmp/b1l-flash.img" </dev/null
+  # Écriture dd vers le chemin absolu du bloc (jamais le nom nu : dans TWRP, "sda14" créerait /sda14)
+  local blkdev="/dev/block/$blk"
+  echo "  Écriture dd vers $blkdev..."
+  $ADB shell "dd if=/tmp/b1l-flash.img of=$blkdev bs=4096 conv=fsync && sync && rm -f /tmp/b1l-flash.img" </dev/null
 
   # Readback exact des img_size octets écrits
   echo "  Readback et vérification SHA-256..."
-  READBACK_HASH=$($ADB shell "echo 3 > /proc/sys/vm/drop_caches; head -c $img_size $blk | sha256sum" </dev/null | cut -d' ' -f1)
+  READBACK_HASH=$($ADB shell "echo 3 > /proc/sys/vm/drop_caches; head -c $img_size $blkdev | sha256sum" </dev/null | cut -d' ' -f1)
   echo "  Hash relu : $READBACK_HASH"
   if [ "$READBACK_HASH" = "$HOST_HASH" ]; then
     echo "  OK : $name écrit et vérifié (BOOT/SYSTEM/USERDATA-OK)"
