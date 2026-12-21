@@ -59,6 +59,7 @@
 [Protocols]
   gEfiLoadedImageProtocolGuid
   gEfiGraphicsOutputProtocolGuid
+  gEfiAbsolutePointerProtocolGuid
   gEfiRngProtocolGuid
   gEfiBlockIoProtocolGuid
   gEfiDiskIoProtocolGuid

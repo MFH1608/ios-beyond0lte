@@ -46,6 +46,15 @@ int main(int argc, char **argv)
         assert(accent2 > 50000);
         free(p2);
     }
+    /* Touch hit-test follows the same card geometry as the renderer. */
+    assert(b2l_menu_hit_test(W, H, 720, 900) == 0);
+    assert(b2l_menu_hit_test(W, H, 720, 1150) == 1);
+    assert(b2l_menu_hit_test(W, H, 50, 900) == -1);
+    assert(b2l_menu_hit_test(W, H, 720, 1010) == -1);   /* gap between cards */
+    assert(b2l_menu_hit_test(1080, 2280, 100, 430) == 0);
+    assert(b2l_menu_hit_test(1080, 2280, 540, 1300) == 5);
+    assert(b2l_menu_hit_test(1080, 2280, 540, 2280) == -1);
+    assert(b2l_menu_hit_test(1080, 2280, 540, 1400) == -1);   /* below the last card */
     free(px);
     puts("boot_menu_draw_test: ok");
     return 0;

@@ -137,6 +137,22 @@ static void note_lines(const struct canvas *c, int x, int y, unsigned cols, cons
     }
 }
 
+int b2l_menu_hit_test(uint32_t width, uint32_t height, int x, int y)
+{
+    const int H = (int)height, compact = H < 2700;
+    const int margin = compact ? 72 : 96, cw = (int)width - 2 * margin;
+    const int ch = compact ? 140 : 180, gap = compact ? 18 : 24;
+    const int first = compact ? 430 : H * 27 / 100;
+
+    if (x < margin || x >= margin + cw || y < first) return -1;
+    for (unsigned i = 0; i < B2L_MENU_COUNT; i++) {
+        int top = first + (int)i * (ch + gap);
+        if (y >= top && y < top + ch) return (int)i;
+        if (y < top) break;
+    }
+    return -1;
+}
+
 void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t height, const struct b2l_menu_view *v)
 {
     const struct canvas c = { pixels, stride, width, height };
@@ -196,7 +212,7 @@ void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t
     if (v->note) note_lines(&c, margin, y + (int)big.h + bar_gap + 16 + (compact ? 32 : 48),
                             (unsigned)cw / big.w, v->note);
 
-    static const char *const keys[3][2] = { { "Volume +/-", "move" }, { "Power", "select" }, { "Bixby", "stop the timer" } };
+    static const char *const keys[3][2] = { { "Touch / Vol +/-", "move" }, { "Tap / Power", "select" }, { "Bixby", "stop the timer" } };
     int kx = margin + (compact ? 32 : 64);
     y = H - (compact ? 80 : 120) - 3 * ((int)big.h + footer_gap);
     for (unsigned i = 0; i < 3; i++, y += (int)big.h + footer_gap) {

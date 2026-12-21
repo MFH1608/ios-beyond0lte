@@ -18,4 +18,7 @@ struct b2l_menu_view {
 void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t height,
                      const struct b2l_menu_view *view);
 
+/* Which card contains a pointer position in the same width x height space, or -1. */
+int b2l_menu_hit_test(uint32_t width, uint32_t height, int x, int y);
+
 #endif

@@ -18,6 +18,7 @@
 #include <Library/DxeServicesTableLib.h>
 #include <Library/PrintLib.h>
 #include <Protocol/GraphicsOutput.h>
+#include <Protocol/AbsolutePointer.h>
 #include "BootMenu.h"
 #include "BootMenuEfi.h"
 #include "b2l_soc.h"
@@ -54,6 +55,9 @@ STATIC CONST CHAR16 *mItems[B2L_MENU_COUNT] = {
 };
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *mGop;
 STATIC UINT32 *mPixels;     /* back buffer, one GOP mode in size, kept for the loader's lifetime */
+STATIC EFI_ABSOLUTE_POINTER_PROTOCOL *mTouch;
+STATIC BOOLEAN mTouchDown;
+STATIC INTN mTouchItem = -1;
 
 STATIC UINT64
 NowMs(VOID)
@@ -92,6 +96,54 @@ WaitKey(EFI_EVENT Timer, UINTN Ms)
     Events[Count++] = Timer;
     gBS->WaitForEvent(Count, Events, &Index);
     return ReadKey();
+}
+
+/* Touchscreens are optional: B2LTouchDxe exposes an EFI_ABSOLUTE_POINTER_PROTOCOL on the S10
+ * family.  A press highlights the card under the finger and stops the countdown; releasing it
+ * over the same card selects that item.  Returns TRUE when the drawn selection changed. */
+STATIC BOOLEAN
+TouchPoll (
+  IN OUT struct b2l_menu    *Menu,
+  OUT    enum b2l_menu_key  *Key
+  )
+{
+    EFI_ABSOLUTE_POINTER_STATE  State;
+    UINT32                      W, H, MaxX, MaxY;
+    int                         X, Y, Item;
+    BOOLEAN                     Active;
+
+    if (mTouch == NULL || mGop == NULL || mGop->Mode == NULL || mGop->Mode->Info == NULL) return FALSE;
+    if (EFI_ERROR (mTouch->GetState (mTouch, &State))) return FALSE;
+    W = mGop->Mode->Info->HorizontalResolution;
+    H = mGop->Mode->Info->VerticalResolution;
+    if (W == 0 || H == 0) return FALSE;
+    MaxX = mTouch->Mode ? mTouch->Mode->AbsoluteMaxX : 0;
+    MaxY = mTouch->Mode ? mTouch->Mode->AbsoluteMaxY : 0;
+    if (MaxX == 0) MaxX = 4095;
+    if (MaxY == 0) MaxY = 4095;
+    Active = (State.ActiveButtons & EFI_ABSP_TouchActive) != 0;
+
+    if (Active) {
+        UINT32 TX = State.CurrentX > MaxX ? MaxX : (UINT32)State.CurrentX;
+        UINT32 TY = State.CurrentY > MaxY ? MaxY : (UINT32)State.CurrentY;
+        X = (int)((UINT64)TX * (W - 1) / MaxX);
+        Y = (int)((UINT64)TY * (H - 1) / MaxY);
+        Item = b2l_menu_hit_test (W, H, X, Y);
+        mTouchDown = TRUE;
+        if (Item >= 0) {
+            mTouchItem = Item;
+            Menu->counting = 0;
+            if (Menu->selected != (unsigned)Item) {
+                Menu->selected = (unsigned)Item;
+                return TRUE;
+            }
+        }
+    } else if (mTouchDown) {
+        mTouchDown = FALSE;
+        if (mTouchItem >= 0 && Menu->selected == (unsigned)mTouchItem) *Key = B2L_KEY_SELECT;
+        mTouchItem = -1;
+    }
+    return FALSE;
 }
 
 /* Graphics when the GOP is there and the back buffer fits in memory; otherwise the firmware text console. */
@@ -306,6 +358,9 @@ B2lBootMenu(CONST CHAR8 *Note, BOOLEAN NoCountdown)
     B2L_BOOT_CHOICE Choice = B2L_CHOICE_BOOT;
 
     if (gST->ConIn == NULL || gST->ConOut == NULL) return B2L_CHOICE_BOOT;   /* no keypad: old behaviour */
+    if (mTouch == NULL) {
+        if (EFI_ERROR (gBS->LocateProtocol (&gEfiAbsolutePointerProtocolGuid, NULL, (VOID **)&mTouch))) mTouch = NULL;
+    }
     /* BDS arms a 5-minute watchdog for applications; "Stay here" must not end in a firmware reset. */
     (VOID)gBS->SetWatchdogTimer(0, 0, 0, NULL);
     if (EFI_ERROR(gBS->CreateEvent(EVT_TIMER, 0, NULL, NULL, &Timer))) Timer = NULL;
@@ -317,7 +372,9 @@ B2lBootMenu(CONST CHAR8 *Note, BOOLEAN NoCountdown)
     Draw(&Menu, NowMs(), Note, NULL);
     for (;;) {
         enum b2l_menu_key Key = WaitKey(Timer, 100);
+        BOOLEAN TouchRedraw = TouchPoll (&Menu, &Key);
         UINT64 Now = NowMs();
+        if (TouchRedraw && Key == B2L_KEY_NONE) { Draw(&Menu, Now, Note, NULL); continue; }
         enum b2l_menu_action Action = b2l_menu_event(&Menu, Key, Now);
         if (Action == B2L_ACT_NONE) continue;
         if (Action == B2L_ACT_REDRAW) { Draw(&Menu, Now, Note, NULL); continue; }
