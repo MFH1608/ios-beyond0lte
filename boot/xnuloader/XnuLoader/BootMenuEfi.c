@@ -7,13 +7,16 @@
  * is emulated in RAM (SiliciumPkg PcdEmuVariableNvModeEnable=TRUE), so it is kept across a return to the menu, not
  * across a reboot.
  */
-#include <Uefi.h>
+#include <PiDxe.h>   /* Uefi.h plus EFI_DXE_SERVICES, which DxeServicesTableLib.h needs */
 #include <Library/BaseLib.h>
+#include <Library/ArmLib.h>
 #include <Library/IoLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiLib.h>
+#include <Library/DxeServicesTableLib.h>
+#include <Library/PrintLib.h>
 #include <Protocol/GraphicsOutput.h>
 #include "BootMenu.h"
 #include "BootMenuEfi.h"
@@ -23,14 +26,14 @@
 #include "BoardIdentity.h"
 
 #ifndef B2L_MENU_TIMEOUT_S
-#define B2L_MENU_TIMEOUT_S 5        /* build option: -D B2L_MENU_TIMEOUT_S=n, 0 = no automatic boot */
+#define B2L_MENU_TIMEOUT_S 10       /* build option: -D B2L_MENU_TIMEOUT_S=n, 0 = no automatic boot */
 #endif
 #define B2L_MENU_PROBE_MS 700u      /* a volume key held at start repeats after 500 ms (KeypadDeviceLib) */
 
 /* Exynos 9820 PMU (firmware MemoryMapLib "PMU" 0x15860000, mapped as device memory). Samsung's kernel asks the
  * bootloader for recovery by writing INFORM3 = 0x12345674 (drivers/samsung/sec_reboot.c, SEC_RESET_REASON_RECOVERY)
  * and SYSIP_DAT0 = 0xFF (drivers/soc/samsung/exynos-reboot.c, REBOOT_MODE_RECOVERY) before the software reset.
- * NOT YET TESTED ON THE PHONE: which of the two the S10 bootloader reads has not been checked. */
+ * Confirmed on the S10e (beyond0lte): "Reboot to recovery" lands in TWRP. */
 #define B2L_PMU_BASE          B2L_SOC_PMU_PA
 #define B2L_PMU_INFORM3       0x080C
 #define B2L_PMU_SYSIP_DAT0    0x0810
@@ -41,10 +44,13 @@
 #define B2L_SWRESET_TRIGGER   (1u << 1)
 #define B2L_RESET_RECOVERY    0x12345674u
 #define B2L_REBOOT_RECOVERY   0xFFu
+/* exynos-reboot.c exynos_power_off(): PS_HOLD_CONTROL bit 8 (PS_HOLD data) low, the PMIC then cuts the supply. */
+#define B2L_PMU_PS_HOLD       0x030C
+#define B2L_PS_HOLD_DATA      (1u << 8)
 
 STATIC EFI_GUID mB2lMenuGuid = { 0x78da37fb, 0x7929, 0x467d, { 0xbc, 0xd8, 0xd3, 0x44, 0x2c, 0x84, 0x3d, 0x39 } };
 STATIC CONST CHAR16 *mItems[B2L_MENU_COUNT] = {
-    L"Boot iOS", L"Boot macOS 27 (test)", L"Stay here (don't boot)", L"Reboot to recovery (untested)", L"Reboot",
+    L"Boot iOS", L"Boot macOS 27 (test)", L"Stay here (don't boot)", L"Reboot to recovery", L"Reboot", L"Power off",
 };
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *mGop;
 STATIC UINT32 *mPixels;     /* back buffer, one GOP mode in size, kept for the loader's lifetime */
@@ -147,6 +153,138 @@ Reset(BOOLEAN Recovery)
     Print(L"\r\nReboot failed. Hold Power to switch the phone off.\r\n");
 }
 
+/* Power off as Samsung's kernel does it, in the order it does it:
+ *  1. rtc-s2mps19.c s2m_rtc_shutdown(): clear WTSR_EN (bit 6) and SMPL_EN (bit 7) of the S2MPS19 RTC register WTSR_SMPL
+ *     (0x01) and SUB_SMPL_EN (bit 3) of CAPSEL (0x03). Armed, the PMIC takes PS_HOLD dropping for a fault and starts
+ *     the phone again. The PMIC is reached through the APM firmware's MFD service, ACPM channel 2.
+ *  2. sec_power_off() -> exynos_acpm_reboot() -> acpm_enter_wfi(): stop the APM, cmd[0] = 1 << 22 on the "acpm" node's
+ *     channel (4), reply awaited.
+ *  3. PS_HOLD low, retried once a second.
+ * The ACPM queues have the kernel's B2LACPM.h layout (framework header at SRAM + 0x7000, 72-byte channel
+ * descriptors). They are mapped on demand if the firmware's GCD describes them only in part. */
+#define B2L_ACPM_SRAM         0x02039000ULL
+#define B2L_ACPM_SRAM_SIZE    0x30000u
+#define B2L_ACPM_MBOX         0x15900000ULL
+#define B2L_ACPM_MFD_CH       2u
+#define B2L_ACPM_STOP_CH      4u
+#define B2L_PMIC_RTC_TYPE     0x02u
+
+/* 0 when [Base, Base + Size) is mapped. Walk the GCD descriptor by descriptor and add only absent pieces as
+ * uncached MMIO; setting their attributes has the CPU driver map them. Negative codes say which step failed. */
+STATIC INTN
+Mapped(UINT64 Base, UINT64 Size)
+{
+    UINT64 At = Base & ~0xFFFULL, End = (Base + Size + 0xFFFULL) & ~0xFFFULL;
+    if (gDS == NULL) return -11;
+    while (At < End) {
+        EFI_GCD_MEMORY_SPACE_DESCRIPTOR D;
+        if (EFI_ERROR(gDS->GetMemorySpaceDescriptor(At, &D)) || D.BaseAddress + D.Length <= At) return -11;
+        UINT64 Piece = (D.BaseAddress + D.Length < End ? D.BaseAddress + D.Length : End) - At;
+        if (D.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
+            if (EFI_ERROR(gDS->AddMemorySpace(EfiGcdMemoryTypeMemoryMappedIo, At, Piece, EFI_MEMORY_UC))) return -12;
+            if (EFI_ERROR(gDS->SetMemorySpaceAttributes(At, Piece, EFI_MEMORY_UC))) return -13;
+        }
+        At += Piece;
+    }
+    return 0;
+}
+
+STATIC UINT32 Sram(UINT32 Off) { return MmioRead32(B2L_ACPM_SRAM + Off); }
+STATIC BOOLEAN InSram(UINT32 Off, UINT32 Bytes) { return Off < B2L_ACPM_SRAM_SIZE && Bytes <= B2L_ACPM_SRAM_SIZE - Off && !(Off & 3); }
+
+/* One request on channel Ch and its reply: Cmd[0..3] in, the reply's first four words out. Only the sequence
+ * field (bits 16-21) of Cmd[0] is ours. 0 on a reply, < 0 otherwise. */
+STATIC INTN
+AcpmXfer(UINT32 Ch, UINT32 Cmd[4])
+{
+    STATIC UINT32 Seq;
+    INTN M = Mapped(B2L_ACPM_SRAM, B2L_ACPM_SRAM_SIZE);
+    if (M) return M;                 /* -11..-13: SRAM */
+    M = Mapped(B2L_ACPM_MBOX, 0x1000);
+    if (M) return M - 10;            /* -21..-23: mailbox */
+    UINT32 Chans = Sram(0x7000 + 8), ApMax = Sram(0x7000 + 24);
+    if (ApMax <= Ch || ApMax > 32 || !InSram(Chans, 72u * ApMax)) return -2;
+    UINT32 C = Chans + 72u * Ch, Ci = C + 16;
+    UINT32 Id = Sram(C), TxRear = Sram(Ci), TxFront = Sram(Ci + 4), TxBase = Sram(Ci + 8);
+    UINT32 RxRear = Sram(Ci + 24), RxFront = Sram(Ci + 28), RxBase = Sram(Ci + 32), Len = Sram(Ci + 36), Elem = Sram(Ci + 40);
+    if (Id >= 16 || Elem < 16 || Elem > 64 || (Elem & 3) || Len < 1 || Len > 64 ||
+        !InSram(TxRear, 4) || !InSram(TxFront, 4) || !InSram(TxBase, Elem * Len) ||
+        !InSram(RxRear, 4) || !InSram(RxFront, 4) || !InSram(RxBase, Elem * Len))
+        return -3;
+    if (Sram(RxFront) < Len) MmioWrite32(B2L_ACPM_SRAM + RxRear, Sram(RxFront));   /* drop stale replies */
+    UINT32 Front = Sram(TxFront), Next;
+    if (Front >= Len) return -4;
+    Next = Front + 1 >= Len ? 0 : Front + 1;
+    for (UINTN Wait = 0; Next == Sram(TxRear); Wait++) {
+        if (Wait > 1500) return -5;   /* 15 ms, as Linux */
+        gBS->Stall(10);
+    }
+    if (++Seq >= 64) Seq = 1;
+    Cmd[0] = (Cmd[0] & ~(0x3fu << 16)) | (Seq << 16);
+    for (UINT32 I = 0; I < Elem / 4; I++) MmioWrite32(B2L_ACPM_SRAM + TxBase + Elem * Front + 4 * I, I < 4 ? Cmd[I] : 0);
+    ArmDataSynchronizationBarrier();
+    MmioWrite32(B2L_ACPM_SRAM + TxFront, Next);
+    ArmDataSynchronizationBarrier();
+    MmioWrite32(B2L_ACPM_MBOX + 0x08 /* INTGR0 */, (1u << Id) << 16);
+    for (UINTN Wait = 0; Wait < 5000; Wait++) {   /* 50 ms */
+        UINT32 F = Sram(RxFront), R = Sram(RxRear);
+        if (F >= Len || R >= Len) return -6;
+        for (UINT32 I = R; I != F; I = (I + 1) % Len) {
+            UINT32 At = RxBase + Elem * I;
+            if (((Sram(At) >> 16) & 0x3f) != Seq) continue;
+            for (UINT32 K = 0; K < 4; K++) Cmd[K] = Sram(At + 4 * K);
+            R = (R + 1) % Len;
+            MmioWrite32(B2L_ACPM_SRAM + RxRear, R);
+            if (R == Sram(RxFront)) MmioWrite32(B2L_ACPM_MBOX + 0x20 /* INTCR1 */, 1u << Id);
+            return 0;
+        }
+        gBS->Stall(10);
+    }
+    return -7;
+}
+
+/* S2MPS19 RTC register through the ACPM MFD service: Func 0 read, 1 write. Reply cmd[1] bits 24-31 = APM status,
+ * bits 8-15 = the byte read. */
+STATIC INTN
+PmicRtc(UINT32 Reg, UINT32 Func, UINT32 Arg, UINT32 *Value)
+{
+    UINT32 Cmd[4] = { (B2L_PMIC_RTC_TYPE << 8) | (Reg & 0xff), (Func & 0xff) | ((Arg & 0xff) << 8), 0, 0 };
+    INTN E = AcpmXfer(B2L_ACPM_MFD_CH, Cmd);
+    if (E) return E;
+    if ((Cmd[1] >> 24) & 0xff) return -8;
+    if (Value) *Value = (Cmd[1] >> 8) & 0xff;
+    return 0;
+}
+
+STATIC INTN
+DisarmWtsrSmpl(VOID)
+{
+    UINT32 V;
+    INTN E;
+    if ((E = PmicRtc(0x01, 0, 0, &V)) || (E = PmicRtc(0x01, 1, V & ~0xc0u, NULL))) return E;
+    if ((E = PmicRtc(0x03, 0, 0, &V)) || (E = PmicRtc(0x03, 1, V & ~0x08u, NULL))) return E - 10;
+    return 0;
+}
+
+/* Steps 1 and 2; Wtsr / Stop: their results (0 = done), which the menu shows before step 3. */
+STATIC VOID
+PowerOffPrepare(INTN *Wtsr, INTN *Stop)
+{
+    UINT32 Cmd[4] = { 1u << 22, 0, 0, 0 };
+    *Wtsr = DisarmWtsrSmpl();
+    *Stop = AcpmXfer(B2L_ACPM_STOP_CH, Cmd);
+}
+
+/* Step 3. Returns only when the phone is still on. */
+STATIC VOID
+PowerOffHold(VOID)
+{
+    for (UINTN Try = 0; Try < 3; Try++) {   /* sec_power_off() retries once a second */
+        MmioAnd32(B2L_PMU_BASE + B2L_PMU_PS_HOLD, ~B2L_PS_HOLD_DATA);
+        gBS->Stall(1000 * 1000);
+    }
+}
+
 /* Volume up held at start: menu with recovery preselected. Volume down held: menu without countdown. */
 STATIC enum b2l_menu_start
 ProbeStart(EFI_EVENT Timer)
@@ -191,6 +329,25 @@ B2lBootMenu(CONST CHAR8 *Note, BOOLEAN NoCountdown)
             while (WaitKey(Timer, 1000) == B2L_KEY_NONE) {}
             b2l_menu_init(&Menu, Menu.selected, 0, B2L_START_FORCE_MENU, NowMs());
             Draw(&Menu, NowMs(), Note, NULL);
+            continue;
+        }
+        if (Action == B2L_ACT_POWEROFF) {
+            STATIC CHAR8 Still[112];
+            STATIC CHAR8 Steps[64];
+            INTN Wtsr, Stop;
+            Draw(&Menu, Now, Note, "Switching off...");
+            PowerOffPrepare(&Wtsr, &Stop);
+            /* On screen for 3 s before PS_HOLD, so a photo tells which step failed if the phone restarts. */
+            AsciiSPrint(Steps, sizeof(Steps), "Power off: wtsr %d, acpm %d", (INT32)Wtsr, (INT32)Stop);
+            Draw(&Menu, NowMs(), Steps, "Switching off...");
+            gBS->Stall(3 * 1000 * 1000);
+            PowerOffHold();
+            /* Still here (on a charger the PMIC keeps the supply): back to the menu, no countdown, with the
+             * ACPM results so a photo says which step did not take. */
+            AsciiSPrint(Still, sizeof(Still), "Still on (charger connected?). Unplug it and try again. [wtsr %d acpm %d]",
+                        (INT32)Wtsr, (INT32)Stop);
+            b2l_menu_init(&Menu, Menu.selected, 0, B2L_START_FORCE_MENU, NowMs());
+            Draw(&Menu, NowMs(), Still, NULL);
             continue;
         }
         Draw(&Menu, Now, Note, Action == B2L_ACT_RECOVERY ? "Rebooting to recovery..." : "Rebooting...");

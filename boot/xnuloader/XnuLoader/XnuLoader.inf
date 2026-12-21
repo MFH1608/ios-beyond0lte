@@ -53,6 +53,8 @@
   IoLib
   UefiLib
   DevicePathLib
+  DxeServicesTableLib
+  PrintLib
 
 [Protocols]
   gEfiLoadedImageProtocolGuid
@@ -64,4 +66,4 @@
   gEfiDevicePathProtocolGuid
 
 [BuildOptions]
-  *_*_*_CC_FLAGS = -DB2L_UEFI_BUILD -DB2L_MENU_TIMEOUT_S=5
+  *_*_*_CC_FLAGS = -DB2L_UEFI_BUILD -DB2L_MENU_TIMEOUT_S=10
