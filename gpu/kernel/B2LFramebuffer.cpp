@@ -44,6 +44,7 @@ enum {
 	kB2LFBSwapWait                = 6,
 	kB2LFBGetID                   = 7,
 	kB2LFBGetDisplaySize          = 8,
+	kB2LFBRequestPowerChange      = 12,  /* kern_RequestPowerChange(state): 0 off, else on (23G90 0x22949cc1c) */
 	kB2LFBIsMainDisplay           = 18,
 	kB2LFBGetDotPitch             = 28,
 	kB2LFBNotifications           = 72,
@@ -90,7 +91,8 @@ public:
 	 * canvas that swap() scales to the panel; otherwise it is the panel. */
 	uint32_t      fLogicalW, fLogicalH;
 	bool          fScaled;
-	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+	uintptr_t     fPixels;          /* kernel mapping of the whole panel memory (fMap) */
+	uint64_t      fPixelBytes;      /* length of that mapping: every copy is bounded by it */
 	IOMemoryMap  *fMap;
 	B2LSurface *fSurface;         /* the panel memory as an IOSurface */
 	B2LSurface *fClientSurface;   /* B1L-0097: the default surface handed out: ordinary memory, never the panel's */
@@ -98,8 +100,12 @@ public:
 	OSArray      *fClients;
 	uint32_t      fSwapID;
 	bool          fConsolePaused;
+	bool          fDisplayOff;      /* RequestPowerChange(0): panel black, swaps not shown until power on */
+	uint32_t     *fScratch;         /* S10e build 24: cached rows for the scaled copy (B2LBlit.h), used under fLock */
+	uint64_t      fScratchWords;
 
 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+	void setPower(bool on);
 	void addClient(IOMobileFramebufferUserClient *client);
 	void removeClient(IOMobileFramebufferUserClient *client);
 	void swap(const uint8_t *rec);
@@ -299,17 +305,51 @@ AppleCLCD::start(IOService *provider)
 	}
 	fLock = IOLockAlloc();
 	fClients = OSArray::withCapacity(4);
+	fDisplayOff = false;
+	fScratch = NULL;
+	fScratchWords = 0;
+	if (fScaled) {
+		/* column table + one source row + one panel row (B2LBlit.h); without it the copy reads uncached memory a
+		 * pixel at a time, as before build 24 */
+		uint32_t fast = 1;
+		PE_parse_boot_argn("b2l_fb_fastscale", &fast, sizeof(fast));
+		fScratchWords = (uint64_t)fLogicalW + 2ull * fWidth;
+		fScratch = fast ? (uint32_t *)IOMalloc((vm_size_t)(fScratchWords * 4)) : NULL;
+		if (fScratch == NULL) {
+			fScratchWords = 0;
+		}
+		IOLog("B2L FB: scaled copy %ux%u -> %ux%u: %s\n", fLogicalW, fLogicalH, fWidth, fHeight,
+		    fScratch != NULL ? "row at a time through cached scratch" : "pixel at a time (b2l_fb_fastscale=0)");
+	}
 	/* The default surface must have the presented size: a mismatch leaves
 	 * every swap layer empty. Scaled, it is the panel's top-left part. */
 	fSurface = b2l_surface_create_physical(fPhys, fLogicalW, fLogicalH, fRowBytes, B2L_FB_FORMAT_BGRA);
-	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
+	/* The copies need the whole panel. fSurface->kernelAddress() maps only its logical rows: scaled (S10e, 880x1912
+	 * on 1080x2280) that was 1912 of the 2280 panel rows, so the bottom 368 stayed console and ~1.6 MB a frame went
+	 * past the end of the mapping into whatever kernel memory followed it. */
+	{
+		IOMemoryDescriptor *panel = IOMemoryDescriptor::withPhysicalAddress(fPhys,
+		    round_page((uint64_t)fRowBytes * fHeight), kIODirectionInOut);
+		fMap = panel != NULL ? panel->map(kIOMapWriteCombineCache) : NULL;
+		OSSafeReleaseNULL(panel);   /* the map keeps its descriptor */
+		fPixels = fMap != NULL ? (uintptr_t)fMap->getVirtualAddress() : 0;
+		fPixelBytes = fMap != NULL ? fMap->getLength() : 0;
+		if (fPixelBytes < (uint64_t)fRowBytes * fHeight) {
+			fPixels = 0;
+		}
+	}
 	if (fSurface != NULL && !fScaled) {   /* B1L-0096 */
 		b2l_zc_init(fPhys);
 		b2l_surface_set_scanout_shape(fWidth, fHeight, fRowBytes, b2l_zc_active());
 	}
 	/* B1L-0097: backboardd drew into the panel memory itself when given it as the default surface -- every element seen
 	 * appearing one after the other. It gets ordinary memory of the same shape, shown like any other surface. */
-	fClientSurface = fSurface != NULL ? b2l_surface_create_memory(fLogicalW, fLogicalH, fRowBytes, B2L_FB_FORMAT_BGRA,
+	/* S10e build 21 (Metal): scaled, its rows were the panel's 4320 bytes, not a multiple of 64, which the Mali needs
+	 * to draw into it. hakiosmetal refused the import ("surface 2 880x1912 ... 4320 bytes a row -> refused"), drew into
+	 * a private texture and never wrote it back: every other frame backboardd showed was this surface, black. Scaled,
+	 * nothing shows it in place (the copy takes any pitch), so its rows are its own width rounded up to 64 bytes. */
+	uint32_t clientRowBytes = fScaled ? ((fLogicalW * 4u + 63u) & ~63u) : fRowBytes;
+	fClientSurface = fSurface != NULL ? b2l_surface_create_memory(fLogicalW, fLogicalH, clientRowBytes, B2L_FB_FORMAT_BGRA,
 	    b2l_zc_active()) : NULL;
 	IOLog("B2L FB: default surface for clients: %s (id %u, scan-out %#llx)\n",
 	    fClientSurface != NULL ? "its own memory" : "the panel memory",
@@ -319,6 +359,12 @@ AppleCLCD::start(IOService *provider)
 	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL) {
 		IOLog("B2L FB: setup failed\n");
 		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
+		OSSafeReleaseNULL(fMap);
+		if (fScratch != NULL) {
+			IOFree(fScratch, (vm_size_t)(fScratchWords * 4));
+			fScratch = NULL;
+			fScratchWords = 0;
+		}
 		OSSafeReleaseNULL(fWorkLoop);
 		return false;
 	}
@@ -512,11 +558,48 @@ get32(const uint8_t *p, uint32_t off)
 
 static uint32_t b2l_fb_swaps_logged;
 
+/* Display sleep. backboardd turns the display off and on with IOMobileFramebuffer selector 12
+ * (kern_RequestPowerChange, one scalar: 0 off, else on); it was answered "unsupported", so the power button and
+ * auto-lock only froze the last frame. There is no panel power control here (the panel was set up by the
+ * bootloader), so off = the panel memory filled with black: an AMOLED pixel showing black emits no light. While off,
+ * swaps are not shown; on power on the next swap draws again. */
+void
+AppleCLCD::setPower(bool on)
+{
+	IOLockLock(fLock);
+	bool changed = fDisplayOff == on;
+	fDisplayOff = !on;
+	if (changed && !on && fPixels != 0) {
+		(void)b2l_zc_show(fPhys, fRowBytes);   /* scan the panel memory again if a client surface was shown */
+		/* Plain stores: bzero uses DC ZVA, which faults on this write-combined (device) mapping (build 16 panic:
+		 * "Unaligned kernel data abort", esr 0x96000061, x2 = 4320 * 2280). */
+		volatile uint64_t *p = (volatile uint64_t *)fPixels;
+		size_t n = (size_t)fRowBytes * fHeight / 8;
+		for (size_t i = 0; i < n; i++) {
+			p[i] = 0;
+		}
+		volatile uint8_t *tail = (volatile uint8_t *)fPixels;
+		for (size_t i = n * 8, total = (size_t)fRowBytes * fHeight; i < total; i++) {
+			tail[i] = 0;
+		}
+		__asm__ volatile("dsb sy":::"memory");
+	}
+	IOLockUnlock(fLock);
+	if (changed) {
+		char name[32];
+		proc_selfname(name, sizeof(name));
+		IOLog("B2L FB: display %s (%s)\n", on ? "on" : "off", name);
+	}
+}
+
 /* Copy each enabled layer's surface into the panel memory, scaling the
  * logical canvas to the panel when a smaller logical size is selected. */
 void
 AppleCLCD::swap(const uint8_t *rec)
 {
+	if (__atomic_load_n(&fDisplayOff, __ATOMIC_ACQUIRE)) {
+		return;   /* display off: nothing is shown until RequestPowerChange(1) */
+	}
 	/* kern_SwapSetLayer stores client+0x164/+0x168; kern_SwapEnd sends
 	 * client+0x18. client+0x194 (wire+0x17c) is unrelated and cleared by
 	 * SwapBegin. Reading it silently discarded every native CPU frame. */
@@ -614,12 +697,21 @@ AppleCLCD::swap(const uint8_t *rec)
 			int32_t w0 = lr[0][4] > 0 ? lr[0][4] : (int32_t)base->width, h0 = lr[0][5] > 0 ? lr[0][5] : (int32_t)base->height;
 			int ok0 = 0;
 
-			if (b2l_zc_show(fPhys, fRowBytes)) {
+			if (!__atomic_load_n(&fDisplayOff, __ATOMIC_ACQUIRE) && b2l_zc_show(fPhys, fRowBytes)) {
 				b2l_zc_hold(NULL);   /* B1L-0483 */
 				b2l_zc_note_shown(0);   /* B1L-0486: the panel memory: copies, nothing busy */
 			}
 			IOLockLock(fLock);
-			uint64_t pbytes = (uint64_t)fRowBytes * fHeight;
+			if (fDisplayOff) {   /* turned off while this swap was on its way: keep the panel black */
+				IOLockUnlock(fLock);
+				for (uint32_t i = 0; i < B2L_FB_LAYERS; i++) {
+					if (sf[i] != NULL) {
+						sf[i]->release();
+					}
+				}
+				return;
+			}
+			uint64_t pbytes = fPixelBytes;
 			ok0 = b2l_blit((void *)fPixels, pbytes, fWidth, fHeight, fRowBytes, (const void *)base->kernelAddress(),
 			    base->memory->getLength(), base->width, base->height, b2l_fb_bpr(base), base->offset,
 			    lr[0][0], lr[0][1], lr[0][2], lr[0][3], w0, h0);
@@ -727,7 +819,8 @@ AppleCLCD::swap(const uint8_t *rec)
 		}
 		{
 			uint64_t phys = s == fSurface ? fPhys : s->scanoutPhys;
-			if (phys != 0 && covered && (int)layer == top && b2l_zc_show(phys, b2l_fb_bpr(s))) {
+			if (phys != 0 && covered && (int)layer == top && !__atomic_load_n(&fDisplayOff, __ATOMIC_ACQUIRE) &&
+			    b2l_zc_show(phys, b2l_fb_bpr(s))) {
 				b2l_zc_hold(s == fSurface ? NULL : s);   /* B1L-0483 */
 				b2l_zc_note_shown(s->id);   /* B1L-0486 */
 				if (!fConsolePaused) {
@@ -752,12 +845,17 @@ AppleCLCD::swap(const uint8_t *rec)
             B2L_FB_IS_BGRA(s->pixelFormat)) {
             if(w<=0||h<=0){w=(int32_t)s->width;h=(int32_t)s->height;}
             IOLockLock(fLock);
+            if (fDisplayOff) {   /* turned off while this swap was on its way: keep the panel black */
+                IOLockUnlock(fLock);
+                s->release();
+                return;
+            }
             uint64_t b2l_t0 = mach_absolute_time();   /* B1L-0095: what the copy to the panel costs */
             int shown=fScaled?
-                b2l_blit_scaled((void*)fPixels,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,
+                b2l_blit_scaled_scratch((void*)fPixels,fPixelBytes,fWidth,fHeight,fRowBytes,
                 (const void*)src,s->memory->getLength(),s->width,s->height,b2l_fb_bpr(s),s->offset,
-                fLogicalW,fLogicalH,sx,sy,dx,dy,w,h):
-                b2l_blit((void*)fPixels,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,
+                fLogicalW,fLogicalH,sx,sy,dx,dy,w,h,fScratch,fScratchWords):
+                b2l_blit((void*)fPixels,fPixelBytes,fWidth,fHeight,fRowBytes,
                 (const void*)src,s->memory->getLength(),s->width,s->height,b2l_fb_bpr(s),s->offset,
                 sx,sy,dx,dy,w,h);
             if(shown&&!fConsolePaused){b2l_early_gui_present();fConsolePaused=true;IOLog("B2L FB: first IOSurface frame copied to physical scanout\n");}
@@ -1427,6 +1525,13 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		break;
 	case kB2LFBSwapWait:
 		b2l_zc_swap_wait();   /* B1L-0488 */
+		break;
+	case kB2LFBRequestPowerChange:
+		if (args->scalarInputCount < 1 || args->scalarInput == NULL) {
+			ret = kIOReturnBadArgument;
+			break;
+		}
+		fFB->setPower(args->scalarInput[0] != 0);
 		break;
     default:
 #if XNU_TARGET_OS_OSX

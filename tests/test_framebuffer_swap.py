@@ -8,7 +8,7 @@ def until_close(start):
  a=s.index(start);return s[a:s.index('\n}\n',a)+3]
 # Only the CPU presentation path: the format test, row pitch, wire reader and swap itself (zero-copy/perf are mocked).
 get=s[s.index('#if XNU_TARGET_OS_OSX\n#define B2L_FB_IS_BGRA'):]
-get=get[:get.index('#endif\n')+7]+until_close('static inline uint32_t\nb2l_fb_bpr(')+until_close('static uint32_t\nget32(')+until_close('void\nAppleCLCD::swap(')
+get=get[:get.index('#endif\n')+7]+until_close('static inline uint32_t\nb2l_fb_bpr(')+until_close('static uint32_t\nget32(')+until_close('void\nAppleCLCD::setPower(')+until_close('void\nAppleCLCD::swap(')
 code=r'''
 #include <cassert>
 #include <cstdint>
@@ -22,7 +22,7 @@ code=r'''
 #define B2L_PERF_BLIT 0
 struct Memory {uint64_t length;uint64_t getLength(){return length;}};
 struct B2LSurface {
- uint32_t width=4,height=3,bytesPerRow=24,offset=8,pixelFormat=B2L_FB_FORMAT_BGRA;
+ uint32_t id=0,width=4,height=3,bytesPerRow=24,offset=8,pixelFormat=B2L_FB_FORMAT_BGRA;
  uint32_t bytesPerElement=4,elementWidth=1,elementHeight=1;uint64_t scanoutPhys=0;
  uint8_t data[80]{};Memory backing{80};Memory *memory=&backing;int refs=0;
  uintptr_t kernelAddress(){return (uintptr_t)data;}
@@ -31,6 +31,9 @@ struct B2LSurface {
 };
 // Host: no display registers, so zero-copy never takes a frame and every frame is copied (the path under test).
 static bool b2l_zc_show(uint64_t,uint32_t){return false;}
+static void b2l_zc_hold(B2LSurface*){}
+static void b2l_zc_note_shown(uint32_t){}
+static void b2l_fb_note_undrawn(){}
 static bool HakiosMaliDrawn(B2LSurface*,uint64_t){return true;}
 static uint64_t mach_absolute_time(){return 0;}
 static void b2l_perf_note(int,uint64_t,uint64_t){}
@@ -46,10 +49,13 @@ static void IOLockUnlock(void*){assert(locks);--locks;}
 static void b2l_early_gui_present(){++shown;}
 static void IOLog(const char*,...){}
 static void b2l_diag_record(const char*,...){}
+static void proc_selfname(char*,int){}
 class AppleCLCD {
  public:
  uintptr_t fPixels;uint32_t fWidth=4,fHeight=3,fRowBytes=20,fLogicalW=4,fLogicalH=3;uint64_t fPhys=0;
+ uint64_t fPixelBytes=68;bool fDisplayOff=false;uint32_t *fScratch=nullptr;uint64_t fScratchWords=0;
  B2LSurface *fSurface=nullptr;void *fLock=nullptr;bool fConsolePaused=false,fScaled=false;
+ void setPower(bool);
  void swap(const uint8_t*);
 };
 ''' + get.replace('__asm__ volatile("dsb sy":::"memory");','/* host: no ARM barrier */') + r'''
@@ -106,10 +112,18 @@ int main(){
  for(unsigned x=0;x<16;++x)assert(panel[4+x]==surfaces[3].data[8+x]);
  assert(!memcmp(panel+4+20,surfaces[4].data+8,16)&&!memcmp(panel+4+40,surfaces[4].data+8+24,16));
  for(unsigned i=1;i<=4;++i)assert(surfaces[i].refs==0);assert(locks==0);
+ // Display sleep: selector 12 (setPower) clears the panel with plain stores and skips swaps until on again.
+ fb.setPower(false);assert(fb.fDisplayOff);
+ for(unsigned i=4;i<64;++i)assert(panel[i]==0);
+ assert(panel[0]==0xa5&&panel[64]==0xa5);
+ memset(client,0,sizeof(client));layer(client,0,1);fb.swap(client+0x18);
+ for(unsigned i=4;i<64;++i)assert(panel[i]==0);
+ assert(surfaces[1].refs==0&&locks==0);
+ fb.setPower(true);assert(!fb.fDisplayOff);memset(panel,0xa5,sizeof(panel));fb.swap(client+0x18);check(1);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='b2l-fb-swap-') as tmp:
  tmp=Path(tmp);src=tmp/'check.cpp';src.write_text(code);binary=tmp/'check'
- subprocess.run(['clang++','-std=c++17','-g','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I',str(root/'xnu/iokit/Kernel/arm'),str(src),'-o',str(binary)],check=True)
+ subprocess.run(['clang++','-std=c++17','-g','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I',str(root/'gpu/kernel'),str(src),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
 print('PASS: native client-relative swap fixture reaches actual CPU blit; disable masks, padded rows, bounds and surface releases (ASan/UBSan)')

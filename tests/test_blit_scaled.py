@@ -24,6 +24,12 @@ static void run(uint32_t dw, uint32_t dh, uint32_t lw, uint32_t lh,
   }
   assert(b2l_blit_scaled(dst.data(), dst.size(), dw, dh, ds, src.data(), src.size(), sw, sh, ss, soff,
                          lw, lh, sx, sy, dx, dy, w, h));
+  // The row-at-a-time scratch path must show exactly the same pixels as the pixel path.
+  std::vector<uint32_t> scratch((size_t)lw + 2u * dw);
+  std::vector<uint8_t> fast(dst.size(), 0xAB);
+  assert(b2l_blit_scaled_scratch(fast.data(), fast.size(), dw, dh, ds, src.data(), src.size(), sw, sh, ss, soff,
+                                 lw, lh, sx, sy, dx, dy, w, h, scratch.data(), scratch.size()));
+  assert(fast == dst);
   uint32_t px0 = (uint64_t)dx * dw / lw, py0 = (uint64_t)dy * dh / lh;
   uint32_t px1 = ((uint64_t)(dx + w) * dw + lw - 1) / lw, py1 = ((uint64_t)(dy + h) * dh + lh - 1) / lh;
   for (uint32_t py = py0; py < py1; ++py) for (uint32_t px = px0; px < px1; ++px) {
@@ -50,5 +56,5 @@ int main() {
 with tempfile.TemporaryDirectory() as td:
     c = Path(td) / 't.cpp'; c.write_text(code); exe = Path(td) / 't'
     subprocess.run(['clang++', '-std=c++17', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                    '-I', str(root / 'xnu/iokit/Kernel/arm'), str(c), '-o', str(exe)], check=True)
+                    '-I', str(root / 'gpu/kernel'), str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
