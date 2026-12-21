@@ -122,7 +122,7 @@ bash tools/host/watch-build.sh                    # follow each stage live
 
 ### 1. Prerequisites
 - Galaxy S10e **SM-G970F** (`beyond0lte`, default) with an unlocked bootloader and TWRP (root ADB). `B2L_BOARD=beyond1lte` (SM-G973F) and `beyond2lte` (SM-G975F) remain supported.
-- A Mac with Xcode and the iOS 26.5 **Kernel Debug Kit** (25F71); see [docs/build.md](docs/build.md).
+- For local kernel/firmware builds: a Mac with Xcode and the iOS 26.5 **Kernel Debug Kit** (25F71); otherwise use the GitHub Actions build in [docs/build.md](docs/build.md). The SYSTEM/USERDATA image builders also run on Linux/WSL (`tools/host/linux/`).
 - `adb`, Python 3 and `llvm-mc` (paths in [config/local.env.example](config/local.env.example)).
 - The iOS 26 IPSW **23G90** (iPhone 16 Pro Max). It is never redistributed.
 - A full partition backup made with `tools/flash-kit/backup-partitions.sh`.
@@ -145,9 +145,15 @@ scripts/build-efi.sh                       # XnuLoader (builds the Apple device 
 
 ### 4. Build the iOS Root Image
 ```bash
+# macOS:
 tools/host/build-ios-root.sh       # HFS+ USERDATA image from the IPSW
-tools/host/build-system-image.sh   # SYSTEM image with the translated native cache
+GRAPHICS_DIR=out/graphics tools/host/build-system-image.sh   # SYSTEM image (native cache + graphics + log)
+# Linux/WSL (as root):
+# tools/host/linux/build-ios-root.sh
+# GRAPHICS_DIR=out/graphics tools/host/linux/build-system-image.sh
 ```
+
+`out/graphics` is the decrypted `b2l-graphics-<run>` CI artifact (see [docs/build.md](docs/build.md#gpu-userland-mesa--metal-sets)).
 
 ### 5. Flash & Boot
 Use `tools/host/b1l-build.sh` (above) or `tools/flash-kit/flash-images.sh`. Only BOOT (`sda14`), SYSTEM (`sda25`) and USERDATA (`sda31` on the S10e/S10+; `sda34` on the S10) are ever written; see the [partition map](tools/flash-kit/docs/partition-map.md) and [docs/installation.md](docs/installation.md). If something goes wrong: [docs/troubleshooting.md](docs/troubleshooting.md).
