@@ -46,6 +46,30 @@ Partitions that must never be written are listed in
 [tools/flash-kit/docs/partition-map.md](../tools/flash-kit/docs/partition-map.md).
 The kit never repartitions the phone.
 
+## If the boot menu is stuck
+
+The firmware in the BOOT partition has no USB host stack and no serial console, and the loader disables the
+BDS 5-minute watchdog. A failed boot therefore returns to the menu *without* a countdown and stays there:
+nothing restarts the phone on its own. The only ways out are the menu items themselves.
+
+That is why every current loader accepts three confirmations: Power (short press), Bixby and a touchscreen
+press-and-release on the card ([boot-menu.md](boot-menu.md)). A loader older than `b60310c`/`ce7fe85` only
+accepted Power and mapped Bixby to Back, so a phone whose power button no longer works cannot leave that
+menu — `Stay here`, `Reboot`, `Power off` all need a confirmation.
+
+In that situation:
+
+1. Unplug the phone and let the battery drain until the screen goes dark. The panel stays lit in the menu,
+   so this takes hours, not days.
+2. With the phone off, hold **Volume Up + Bixby** and *then* connect the USB cable: this boots TWRP, which
+   runs as root and can flash a new BOOT image.
+3. **Volume Down + Bixby** while connecting the cable enters Download mode instead (Odin), which also
+   recovers a dead BOOT partition — but it rewrites what Odin is given, so prefer TWRP.
+
+Never try to escape the menu by holding the power button. With a dead key nothing happens; with a working
+key a long press is the keypad's Esc, which current loaders treat as *confirm* — so it would activate
+whatever card the cursor is on, including `Power off`.
+
 ## Going back to Android
 
 TODO: document the tested restore path (TWRP restore of the backed-up partitions, or
