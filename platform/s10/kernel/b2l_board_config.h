@@ -3,8 +3,9 @@
  *
  * This fork defaults to beyond0lte (Galaxy S10e, SM-G970F). Build for the S10
  * or S10+ with -DB2L_BOARD_BEYOND1LTE / -DB2L_BOARD_BEYOND2LTE (or change the
- * default below). Only the board identity string and the panel/brightness
- * profile change: CPU, GIC, UFS, touch, WiFi, USB and memory code are shared.
+ * default below). Board identity, panel/brightness profile and the proven
+ * S10e CPU/thermal defaults change per board: CPU, GIC, UFS, touch, WiFi, USB
+ * and memory code are shared.
  *
  * Panel facts, LineageOS android_kernel_samsung_exynos9820 (GPL, facts only):
  *  - beyond0: s6e3fa7_beyond0_a3_s0, 1080x2280, DSC off, vtotal 2304,
@@ -39,6 +40,13 @@
 #define B2L_AOR_MIN           0x0014u
 #define B2L_AOR_MAX           0x08D4u
 #define B2L_AOR_MEDIUM        0x04B2u
+/* Proven S10e build 18/24/33 clock and thermal profile (the local newer B1L
+ * tuning in the #else branches is kept for S10/S10+). */
+#define B2L_A55_TARGET_KHZ    1846000u
+#define B2L_THERMAL_HI_C      75
+#define B2L_THERMAL_LO_C      70
+#define B2L_THERMAL_CRIT_C    85
+#define B2L_A55_FIXED_CLOCK   0
 #elif defined(B2L_BOARD_BEYOND1LTE)
 #define B2L_BOARD_NAME        "beyond1lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond1lte"
@@ -49,6 +57,11 @@
 #define B2L_AOR_MIN           0x0014u
 #define B2L_AOR_MAX           0x0BC9u
 #define B2L_AOR_MEDIUM        0x0601u
+#define B2L_A55_TARGET_KHZ    1456000u
+#define B2L_THERMAL_HI_C      83
+#define B2L_THERMAL_LO_C      80
+#define B2L_THERMAL_CRIT_C    95
+#define B2L_A55_FIXED_CLOCK   1
 #elif defined(B2L_BOARD_BEYOND2LTE)
 #define B2L_BOARD_NAME        "beyond2lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond2lte"
@@ -59,6 +72,11 @@
 #define B2L_AOR_MIN           0x0014u
 #define B2L_AOR_MAX           0x0BC9u
 #define B2L_AOR_MEDIUM        0x0601u
+#define B2L_A55_TARGET_KHZ    1456000u
+#define B2L_THERMAL_HI_C      83
+#define B2L_THERMAL_LO_C      80
+#define B2L_THERMAL_CRIT_C    95
+#define B2L_A55_FIXED_CLOCK   1
 #endif
 
 #endif

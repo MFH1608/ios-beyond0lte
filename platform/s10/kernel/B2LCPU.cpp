@@ -15,6 +15,8 @@ extern "C" int get_preemption_level(void);
 #include <kern/processor.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
+#include <mach/machine.h>          /* CPU_STATE_* (load limit) */
+#include <mach/processor_info.h>   /* PROCESSOR_CPU_LOAD_INFO */
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 #include "b2l_secondary.h"
@@ -22,6 +24,7 @@ extern "C" int get_preemption_level(void);
 #include "b2l_rtc.h"
 #include "B2LMali.h"
 #include "B2LThermal.h"
+#include "b2l_board_config.h"
 #include "B2LAudio.h"   /* B1L-0210: audio stage A0, read-only */
 #include "B2LHaptic.h"  /* B1L-0357: vibrator, fed by /dev/hakios-haptic; MAX77705 bus owned by B2LBattery.h */
 #include "B2LUsb.h"     /* B1L-0374: USB device side, read-only probe */
@@ -519,16 +522,47 @@ static int32_t b2l_zone_mc(unsigned z)
     return best;
 }
 
+/* Busiest CPU of each cluster since the last call, in permille (1000 when unknown: no lowering). Ticks are
+ * processor_info's PROCESSOR_CPU_LOAD_INFO (recount, 10 ms each); CPUs 0-3 A55, 4-5 A75, 6-7 M4. */
+extern "C" kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t,
+    mach_msg_type_number_t *);
+static void b2l_cluster_busy(uint32_t busy_pm[3])
+{
+    static uint32_t last_busy[MAX_CPUS], last_total[MAX_CPUS];
+    static bool have[MAX_CPUS];
+    for (unsigned c = 0; c < 3; c++) busy_pm[c] = 0;
+    for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++) {
+        unsigned c = cpu < 4 ? 0 : cpu < 6 ? 1 : 2;
+        processor_t p = cpu_to_processor((int)cpu);
+        struct processor_cpu_load_info load = {};
+        mach_msg_type_number_t count = PROCESSOR_CPU_LOAD_INFO_COUNT;
+        host_t host = HOST_NULL;
+        uint32_t pm = 1000;
+        if (p != PROCESSOR_NULL &&
+            processor_info(p, PROCESSOR_CPU_LOAD_INFO, &host, (processor_info_t)&load, &count) == KERN_SUCCESS) {
+            uint32_t busy = load.cpu_ticks[CPU_STATE_USER] + load.cpu_ticks[CPU_STATE_SYSTEM];
+            uint32_t total = busy + load.cpu_ticks[CPU_STATE_IDLE];
+            uint32_t db = busy - last_busy[cpu], dt = total - last_total[cpu];
+            if (have[cpu] && dt != 0) pm = db >= dt ? 1000 : db * 1000 / dt;
+            last_busy[cpu] = busy;
+            last_total[cpu] = total;
+            have[cpu] = true;
+        } else {
+            have[cpu] = false;
+        }
+        if (pm > busy_pm[c]) busy_pm[c] = pm;
+    }
+}
+
 static void b2l_thermal_thread(void *, wait_result_t)
 {
     static const uint32_t idx[4] = { 2, 3, 4, 10 };
     static const unsigned zone_of[4] = { B2L_ZONE_LITTLE, B2L_ZONE_MID, B2L_ZONE_BIG, B2L_ZONE_G3D };
     static const char *const name[4] = { "cl0 A55", "cl1 A75", "cl2 M4", "g3d" };
     static const uint32_t floor_khz[4] = { 1000000, 1000000, 1000000, 400000 };
-    /* B1L-0316: Samsung's own S10 trips (exynos9820 DTB thermal-zones): BIG and MID control temperature 83 C
-     * (big-control-temp, mid-control-temp, 0x14438 mC), next active trip 95 C (0x17318). 65/60/72 held the M4
-     * at its 936 MHz floor most of the time (0311-0315: big 64-72 C). */
-    int hi = 83, lo = 80, crit = 95;   /* B1L-0319: lo 78 -> 80, the M4 comes back sooner */
+    /* S10e build 24: 75/70/85 C; old 65/60/72 held the M4 at 936 MHz under load at 66-68 C with no way back.
+     * S10/S10+ keep B1L-0316/0319: Samsung's own 83 C control trip, 95 C critical, 80 C recovery. */
+    int hi = B2L_THERMAL_HI_C, lo = B2L_THERMAL_LO_C, crit = B2L_THERMAL_CRIT_C;
     PE_parse_boot_argn("b2l_thr_hi", &hi, sizeof(hi));
     PE_parse_boot_argn("b2l_thr_lo", &lo, sizeof(lo));
     PE_parse_boot_argn("b2l_thr_crit", &crit, sizeof(crit));
@@ -561,30 +595,77 @@ static void b2l_thermal_thread(void *, wait_result_t)
             usable[c] ? t[c].count : 0, usable[c] ? t[c].rate[base[c]] : 0, usable[c] ? t[c].rate[floor[c]] : 0);
     }
     int32_t prev[4] = { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN };   /* B1L-0319 */
+    /* Load limit (B2LThermal.h b2l_load_level, S10e build 18): every 100 ms; the thermal step stays once a second
+     * and is a cap the load level never goes faster than. Requested level = the slower of the two. Kill switch:
+     * boot-arg b2l_governor=0 (the clusters stay at their thermal level, as before build 18). */
+    static const uint32_t load_min_khz[3] = { 400000, 500000, 500000 };
+    uint32_t governor = 1;
+    PE_parse_boot_argn("b2l_governor", &governor, sizeof(governor));
+    uint32_t sent[4], ld[4], slower[4] = { 0, 0, 0, 0 }, slowest[4], busy[3] = { 1000, 1000, 1000 }, sum[3] = { 0, 0, 0 };
+    uint32_t requests = 0, failures = 0, samples = 0;
+    for (unsigned c = 0; c < 4; c++) {
+        sent[c] = ld[c] = lv[c];
+        slowest[c] = usable[c] && c < 3 ? b2l_load_slowest(t[c].rate, t[c].count, load_min_khz[c]) : lv[c];
+        if (slowest[c] < base[c]) slowest[c] = base[c];
+#if B2L_A55_FIXED_CLOCK
+        if (c == 0) slowest[c] = base[c];   /* B1L-0320: A55 held at its fixed base on S10/S10+ */
+#endif
+    }
+    b2l_early_trace("B2L DVFS LOAD: %s; bottom %u/%u/%u kHz, target 80 %% busy, base at 90 %%\n", governor ? "on" : "off",
+        usable[0] ? t[0].rate[slowest[0]] : 0, usable[1] ? t[1].rate[slowest[1]] : 0, usable[2] ? t[2].rate[slowest[2]] : 0);
+    int32_t mc[B2L_NZONES] = { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN };
     for (unsigned tick = 0;; tick++) {
-        int32_t mc[B2L_NZONES], hottest = INT32_MIN;
-        for (unsigned z = 0; z < B2L_NZONES; z++) { mc[z] = b2l_zone_mc(z); if (z != B2L_ZONE_G3D && mc[z] > hottest) hottest = mc[z]; }
-        for (unsigned c = 0; c < 4; c++) {
-            int32_t m = mc[zone_of[c]];
-            if (!usable[c] || m == INT32_MIN) continue;
-            if (c < 3 && hottest >= crit * 1000) m = hottest;
-            uint32_t n = b2l_thr_step(lv[c], base[c], floor[c], m, prev[c], hi * 1000, lo * 1000, crit * 1000);
-            if (c == 0) n = m >= crit * 1000 ? floor[c] : (m <= lo * 1000 ? base[c] : lv[c]);   /* B1L-0320: A55 at base, floor only at crit */
-            prev[c] = m;
-            if (n != lv[c]) {
-                int e = b2l_acpm_send_rate(&b2l_thr_acpm, idx[c], t[c].rate[n]);
-                b2l_early_trace("B2L THERMAL: %s %d.%d C -> %u kHz (level %u, ret %d)\n", name[c], m / 1000, (m % 1000) / 100,
-                    t[c].rate[n], n, e);
-                if (!e) lv[c] = n;
+        if (tick % 10 == 0) {
+            int32_t hottest = INT32_MIN;
+            for (unsigned z = 0; z < B2L_NZONES; z++) { mc[z] = b2l_zone_mc(z); if (z != B2L_ZONE_G3D && mc[z] > hottest) hottest = mc[z]; }
+            for (unsigned c = 0; c < 4; c++) {
+                int32_t m = mc[zone_of[c]];
+                if (!usable[c] || m == INT32_MIN) continue;
+                if (c < 3 && hottest >= crit * 1000) m = hottest;
+                uint32_t n = b2l_thr_step(lv[c], base[c], floor[c], m, prev[c], hi * 1000, lo * 1000, crit * 1000);
+#if B2L_A55_FIXED_CLOCK
+                if (c == 0) n = m >= crit * 1000 ? floor[c] : (m <= lo * 1000 ? base[c] : lv[c]);   /* B1L-0320 */
+#endif
+                prev[c] = m;
+                if (n != lv[c]) {
+                    b2l_early_trace("B2L THERMAL: %s %d.%d C -> cap %u kHz (level %u)\n", name[c], m / 1000, (m % 1000) / 100,
+                        t[c].rate[n], n);
+                    lv[c] = n;
+                }
             }
         }
-        if (tick % 10 == 0)
+        if (governor) {
+            b2l_cluster_busy(busy);
+            for (unsigned c = 0; c < 3; c++) {
+                if (!usable[c]) continue;
+                uint32_t want = b2l_load_level(t[c].rate, t[c].count, sent[c], busy[c], base[c], slowest[c], 800, 900);
+                ld[c] = b2l_load_settle(ld[c], want, &slower[c], 3);
+                sum[c] += busy[c];
+            }
+            samples++;
+        }
+        for (unsigned c = 0; c < 4; c++) {
+            if (!usable[c]) continue;
+            uint32_t n = c < 3 && governor ? (ld[c] > lv[c] ? ld[c] : lv[c]) : lv[c];
+            if (n == sent[c]) continue;
+            int e = b2l_acpm_send_rate(&b2l_thr_acpm, idx[c], t[c].rate[n]);
+            if (e) { if (failures++ < 8) b2l_early_trace("B2L DVFS LOAD: %s %u kHz ret %d\n", name[c], t[c].rate[n], e); continue; }
+            sent[c] = n;
+            requests++;
+        }
+        if (tick % 100 == 0) {
             b2l_early_trace("B2L THERMAL: big=%d mid=%d little=%d g3d=%d C; kHz %u/%u/%u gpu %u\n",
                 mc[0] == INT32_MIN ? -1 : mc[0] / 1000, mc[1] == INT32_MIN ? -1 : mc[1] / 1000,
                 mc[2] == INT32_MIN ? -1 : mc[2] / 1000, mc[3] == INT32_MIN ? -1 : mc[3] / 1000,
-                usable[0] ? t[0].rate[lv[0]] : 0, usable[1] ? t[1].rate[lv[1]] : 0, usable[2] ? t[2].rate[lv[2]] : 0,
-                usable[3] ? t[3].rate[lv[3]] : 0);
-        IOSleep(1000);
+                usable[0] ? t[0].rate[sent[0]] : 0, usable[1] ? t[1].rate[sent[1]] : 0, usable[2] ? t[2].rate[sent[2]] : 0,
+                usable[3] ? t[3].rate[sent[3]] : 0);
+            if (governor && samples)
+                b2l_early_trace("B2L DVFS LOAD: busy %u/%u/%u permille (10 s mean, A55/A75/M4), %u requests, %u failed\n",
+                    sum[0] / samples, sum[1] / samples, sum[2] / samples, requests, failures);
+            sum[0] = sum[1] = sum[2] = 0;
+            samples = 0;
+        }
+        IOSleep(100);
     }
 }
 
@@ -594,10 +675,10 @@ static void b2l_dvfs_start(processor_t const procs[MAX_CPUS])
      * DTB itself lists (dm-constraints / ufc tables), one step under each table top;
      * M4 uses its DT max-freq = pm_qos-booting (Samsung applies it at every boot). */
     static const uint32_t idx[3] = { 2, 3, 4 };
-    static const uint32_t target[3] = { 1456000, 2210000, 2080000 };
-    /* B1L-0320: A55 1846 -> 1456 MHz (a level of its fvmap, used by the throttle in 0319), and held there: since
-     * B1L-0319 they run background QoS only; less heat (little zone 84-86 C in 0319), and no runtime frequency
-     * changes on cl0 (the 0319 total freeze came right after one; a lead to confirm, P27). */
+    static const uint32_t target[3] = { B2L_A55_TARGET_KHZ, 2210000, 2080000 };
+    /* S10e keeps its proven build 18/33 A55 target (1.846 GHz) with the load governor; B1L-0320 lowers
+     * S10/S10+ A55 to 1456 MHz and holds it there (no runtime frequency changes on cl0; the 0319 total
+     * freeze came right after one; a lead to confirm, P27). */
     static const char *const name[3] = { "cl0 A55", "cl1 A75", "cl2 M4" };
     uint32_t enable = 1;
     PE_parse_boot_argn("b2l_dvfs", &enable, sizeof(enable));
