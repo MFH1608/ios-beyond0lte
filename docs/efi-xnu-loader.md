@@ -68,8 +68,9 @@ range or filter properties; absent optional values retain the kernel defaults.
 Apple CTRR is unavailable on this platform. XNU consumes this policy during
 TUNABLES startup and retains its initialized-state assertion.
 
-GOP must expose direct 32-bit B,G,R,X pixels and at least 1,184 by 864 pixels
-for the enlarged handoff progress panel. The
+GOP must expose direct 32-bit B,G,R,X pixels and at least 720 by 864 pixels:
+the handoff progress panel is 1,184 pixels wide on a wider screen and spans
+the full width on the S10e's 1080-pixel GOP. The
 physical framebuffer address is marked with the XNU `v_baseAddr` physical flag;
 text mode is selected for kernel bring-up. The framebuffer is a root-level
 Apple DT node with an absolute physical register range.
