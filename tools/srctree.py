@@ -230,9 +230,30 @@ def differences(tree, a, b):
     return git(tree, 'diff-tree', '-r', '--name-status', '--no-renames', a, b).strip()
 
 
+def ensure_submodules(cfg, tree):
+    """Fetch the submodules UPSTREAM names for a tree that already exists.
+
+    A tree that is itself a submodule (Mu_Basecore inside Mu-Silicium) is
+    checked out by the parent's submodule update, without its own nested
+    submodules; assemble fetches those before the build needs them.
+    """
+    names = cfg.up.get('SUBMODULES', '').split()
+    if not names or not (tree / '.git').exists():
+        return
+    status = subprocess.run(['git', '-C', str(tree), 'submodule', 'status', '--', *names],
+                            capture_output=True, text=True)
+    if status.returncode:
+        die(f'git submodule status in {tree}: {status.stderr.strip()}')
+    missing = [line.split()[1] for line in status.stdout.splitlines() if line.startswith('-')]
+    if missing:
+        print(f'{tree}: fetching submodules {" ".join(missing)}')
+        subprocess.run(['git', '-C', str(tree), 'submodule', 'update', '--init', '--depth', '1', '--', *missing],
+                       check=True)
+
 def assemble(cfg, tree, force):
     if not tree.exists():
         fetch_upstream(cfg, tree)
+    ensure_submodules(cfg, tree)
     check_tree(cfg, tree)
     write_excludes(cfg, tree)
     want, have = assembled_tree(cfg, tree), current_tree(tree)

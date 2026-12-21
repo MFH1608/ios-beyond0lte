@@ -41,7 +41,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_arm64e_compat` | `osfmk/arm64/b2l_arm64e_compat.c:216` |
 | `b2l_audio` | `iokit/Kernel/arm/B2LAudio.h:1069` |
 | `b2l_audio_adt` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:176` |
-| `b2l_audio_ios` | `bsd/kern/b2l_audio_seed.h:108` |
+| `b2l_audio_ios` | `bsd/kern/b2l_audio_seed.h:112` |
 | `b2l_audio_max` | `iokit/Kernel/arm/B2LAudio.h:785` |
 | `b2l_backlight` | `iokit/Kernel/arm/B2LFramebuffer.cpp:471` |
 | `b2l_battery` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:256` |

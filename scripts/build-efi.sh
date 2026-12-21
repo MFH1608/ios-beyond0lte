@@ -20,6 +20,8 @@ mkdir -p "$WORKSPACE/Conf"
 for f in build_rule tools_def target; do
   [[ -f "$WORKSPACE/Conf/$f.txt" ]] || cp "$EDK_TOOLS_PATH/Conf/$f.template" "$WORKSPACE/Conf/$f.txt"
 done
+# edksetup.sh normally exports CONF_PATH; a fresh CI tree has none.
+export CONF_PATH="$WORKSPACE/Conf"
 mkdir -p "$WORKSPACE/B2LXnuPkg"
 rsync -a "$repo_root/boot/xnuloader/" "$WORKSPACE/B2LXnuPkg/"
 rsync -a "$repo_root/kernel/cache/" "$WORKSPACE/B2LXnuPkg/XnuLoader/"

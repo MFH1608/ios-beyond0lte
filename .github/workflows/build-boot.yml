@@ -1,0 +1,315 @@
+# Build XNU, the board UEFI firmware with the embedded XnuLoader, and boot.img on a GitHub
+# macOS runner, so no local Mac is needed. Adapted to this repository's newer layout:
+#   - Mu-Silicium + local overlay + Mu_Basecore are assembled with tools/srctree.py
+#   - XNU is assembled from kernel/UPSTREAM, kernel/places and kernel/patches
+#   - the board UEFI package (beyond0ltePkg) is committed under boot/firmware/mu/overlay
+#
+# No iOS image is built here: the root and SYSTEM images contain Apple's binaries and are
+# made locally from the IPSW. The kernel does embed a launch cache derived from the IPSW's
+# launchd.plist (scripts/build-userspace-bootstrap.py) and the HakiOS audio plug-in, so
+# every artifact is uploaded inside a 7z archive encrypted with the B2L_ARTIFACT_PASSWORD
+# repository secret: artifacts of a public repository are readable by any GitHub user.
+# The live DTB is supplied from split B2L_DTB_B64_* secrets and never committed.
+# The Wi-Fi MAC stays out of boot.img (no --wifi-mac-file).
+name: Build boot.img (XNU + UEFI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: Target board (scripts/b2l_board.py); its DTB must be in B2L_DTB_B64_* secrets
+        type: choice
+        options: [beyond0lte, beyond1lte, beyond2lte]
+        default: beyond0lte
+      enable_touch:
+        description: Initialize sec_ts in UEFI before the XNU handoff (B2LTouchDxe)
+        type: boolean
+        default: true
+      runner:
+        description: macOS runner image
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
+  push:
+    branches: [main, beyond0lte]
+    paths:
+      - 'boot/**'
+      - 'kernel/**'
+      - 'platform/**'
+      - 'drivers/**'
+      - 'gpu/kernel/**'
+      - 'scripts/**'
+      # Graphics userland scripts are built by build-graphics, not this kernel
+      - '!scripts/build-mesa.sh'
+      - '!scripts/build-metal.sh'
+      - '!scripts/build-metal-scion.sh'
+      - '!scripts/build-metal-macos.sh'
+      - '!scripts/build-gl.sh'
+      - '!scripts/build-gl-app.sh'
+      - 'tests/**'
+      - 'userland/audio-plugin/**'   # embedded in the kernel (build-audio-plugin.py)
+      - 'userland/b2l-bluetool.c'    # embedded in the kernel (build-bluetool-dylib.py)
+      - 'userland/b2l-springboard.m'
+      - 'userland/system-app-bootstrap.m'
+      - 'userland/system-app-bootstrap.entitlements.plist'
+      - 'tools/srctree.py'
+      - 'tools/host/ipsw-launchd.sh'
+      - 'tools/host/zip-member.py'
+      - 'tools/host/aea-key.py'
+      - '.github/workflows/build-boot.yml'
+
+env:
+  XNU_COMMIT: ac9718fb1af618d5ce8678d0dc6e8a58f252216f
+  AVAILABILITY_COMMIT: 149b1777f3e8c2133042d8e188f72e3adf6a7110
+  LIBDISPATCH_COMMIT: 701f4d1a24ae9c6863901bbbb22624b7d1b87321
+  MU_SILICIUM_COMMIT: a8ca6f0d63709a55f66e8f68b0356da4a7cc75d5
+  MU_BASECORE_COMMIT: 762a65dad79e2934cddbefa467b7e2c7b5ee4bc0
+  KDK_DEFAULT_URL: https://github.com/dortania/KdkSupportPkg/releases/download/25F71/Kernel_Debug_Kit_26.5_build_25F71.dmg
+  IPSW_URL: https://updates.cdn-apple.com/2026SummerFCS/a1dbd14a-9e9d-49b3-9af6-02286d68883f/iPhone17,2_26.6.2_23G90_Restore.ipsw
+
+jobs:
+  build:
+    name: XNU + ${{ inputs.board || 'beyond0lte' }} UEFI + boot.img
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 180
+    env:
+      B2L_BOARD: ${{ inputs.board || 'beyond0lte' }}
+      B2L_ENABLE_TOUCH: ${{ (github.event_name != 'workflow_dispatch' || inputs.enable_touch) && '1' || '0' }}
+
+    steps:
+      - name: Artifact password present
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          [[ ${#B2L_ARTIFACT_PASSWORD} -ge 12 ]] || {
+            echo "::error::Set the B2L_ARTIFACT_PASSWORD repository secret (12+ characters): the kernel embeds IPSW-derived data and artifacts are only uploaded encrypted."
+            exit 1; }
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Workspace paths and board profile
+        run: |
+          mkdir -p out/kdk out/deps out/build-env out/ci-boot out/ipsw out/llvm-bin
+          {
+            echo "KDKROOT=$GITHUB_WORKSPACE/out/kdk"
+            echo "B2L_DEPSROOT=$GITHUB_WORKSPACE/out/deps"
+            echo "B2L_BUILD_ENV=$GITHUB_WORKSPACE/out/build-env"
+            echo "MU_WORK_TREE=$GITHUB_WORKSPACE/out/mu"
+            echo "BUILD_JOBS=$(sysctl -n hw.ncpu)"
+            echo "BUILD_MEMORY_BYTES=$(sysctl -n hw.memsize)"
+          } >> "$GITHUB_ENV"
+          python3 scripts/b2l_board.py shell | tee -a "$GITHUB_ENV"
+
+      - name: Install live DTB from split secrets
+        env:
+          B2L_DTB_B64_1: ${{ secrets.B2L_DTB_B64_1 }}
+          B2L_DTB_B64_2: ${{ secrets.B2L_DTB_B64_2 }}
+          B2L_DTB_B64_3: ${{ secrets.B2L_DTB_B64_3 }}
+          B2L_DTB_B64_4: ${{ secrets.B2L_DTB_B64_4 }}
+        run: |
+          python3 - "$B2L_BOARD" <<'PY'
+          import base64, lzma, os, sys
+          from pathlib import Path
+          blob = ''.join(''.join(os.environ.get(f'B2L_DTB_B64_{i}', '').split())
+                         for i in range(1, 5))
+          if not blob:
+              sys.exit('missing DTB secrets: set B2L_DTB_B64_1..4 to xz-compressed, base64-encoded DTB chunks')
+          Path('out').mkdir(exist_ok=True)
+          Path(f'out/{sys.argv[1]}.dtb').write_bytes(lzma.decompress(base64.b64decode(blob)))
+          PY
+          python3 scripts/install-live-dtb.py "out/$B2L_BOARD.dtb" --board "$B2L_BOARD"
+
+      - name: Toolchain
+        run: |
+          brew update
+          brew install llvm lld nasm acpica rsync sevenzip
+          mkdir -p out/llvm-bin
+          ln -sf "$(brew --prefix llvm)/bin/"* out/llvm-bin/
+          ln -sf "$(brew --prefix lld)/bin/lld-link" out/llvm-bin/lld-link
+          ln -sf "$(brew --prefix lld)/bin/ld.lld" out/llvm-bin/ld.lld
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/out/llvm-bin" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/out/llvm-bin" >> "$GITHUB_PATH"
+          python3 -m venv out/venv
+          out/venv/bin/python -m pip install --quiet --upgrade pip cryptography
+          echo "PYTHON_COMMAND=$GITHUB_WORKSPACE/out/venv/bin/python" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet || true
+          df -h /
+
+      - name: Restore KDK cache
+        id: cache-kdk
+        uses: actions/cache/restore@v4
+        with:
+          path: out/kdk
+          key: b2l-kdk-25f71-v1
+
+      - name: KDK 26.5 (25F71)
+        if: steps.cache-kdk.outputs.cache-hit != 'true'
+        env:
+          KDK_URL: ${{ secrets.KDK_URL }}
+        run: |
+          url="${KDK_URL:-$KDK_DEFAULT_URL}"
+          curl -fSL --retry 3 "$url" -o out/kdk.dmg
+          mnt="$(mktemp -d)"; exp="$(mktemp -d)"
+          hdiutil attach out/kdk.dmg -mountpoint "$mnt" -nobrowse -readonly
+          pkg="$(find "$mnt" -maxdepth 1 -name '*.pkg' | head -n 1)"
+          pkgutil --expand-full "$pkg" "$exp/kdk" || true
+          for sub in KDK.pkg KDK_SDK.pkg; do
+            if [[ -d "$exp/kdk/$sub/Payload" ]]; then rsync -a "$exp/kdk/$sub/Payload/" "$KDKROOT/"; fi
+          done
+          if [[ ! -d "$KDKROOT/System/Library/Frameworks/Kernel.framework" && -d "$exp/kdk/Payload" ]]; then
+            rsync -a "$exp/kdk/Payload/" "$KDKROOT/"
+          fi
+          hdiutil detach "$mnt" -force || true
+          rm -f out/kdk.dmg
+          test -d "$KDKROOT/System/Library/Frameworks/Kernel.framework"
+
+      - name: Save KDK cache
+        if: steps.cache-kdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/kdk
+          key: b2l-kdk-25f71-v1
+
+      - name: Restore 23G90 launchd.plist cache
+        id: cache-launchd
+        uses: actions/cache/restore@v4
+        with:
+          path: out/ipsw/launchd.plist
+          key: b2l-launchd-plist-23g90-v1
+
+      - name: launchd.plist from the 23G90 OS image (first run only)
+        if: steps.cache-launchd.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p out/ipsw
+          df -h /
+          PYTHON_COMMAND="$PYTHON_COMMAND" bash tools/host/ipsw-launchd.sh "$IPSW_URL" out/ipsw/launchd.plist
+
+      - name: Save launchd.plist cache
+        if: steps.cache-launchd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/ipsw/launchd.plist
+          key: b2l-launchd-plist-23g90-v1
+
+      - name: Mu-Silicium + local Mu overlay + Mu_Basecore
+        run: |
+          python3 tools/srctree.py boot/firmware/mu assemble
+          test -f "$MU_WORK_TREE/Platforms/Samsung/${B2L_BOARD}Pkg/${B2L_BOARD}.dsc"
+          test -f "$MU_WORK_TREE/Platforms/Samsung/beyond2ltePkg/beyond2lte.dsc"
+          test -f "$MU_WORK_TREE/BootShim/BootShim.S"
+          test -d "$MU_WORK_TREE/Mu_Basecore"
+          python3 tools/srctree.py boot/firmware/mu-basecore assemble --tree "$MU_WORK_TREE/Mu_Basecore"
+          test -f "$MU_WORK_TREE/Resources/DTBs/${B2L_BOARD}.dtb"
+          make -s -C "$MU_WORK_TREE/Mu_Basecore/BaseTools/Source/C" -j"$BUILD_JOBS"
+
+      - name: iOS userland the kernel carries (audio plug-in, BlueTool stand-in)
+        # S10e build 28: HakiOS's audio plug-in and b2l-bluetool are built with the iOS 26 SDK and
+        # embedded in the kernel, so audio needs no SYSTEM rebuild. If BlueTool fails to build, the
+        # committed b2l_bluetool_payload.h is kept.
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          [ -n "$x" ] && export DEVELOPER_DIR="$x/Contents/Developer"
+          echo "::notice title=iOS userland SDK::$(xcrun --sdk iphoneos --show-sdk-version) ($x)"
+          "$PYTHON_COMMAND" scripts/build-audio-plugin.py \
+            --output kernel/overlay/bsd/kern/b2l_audio_plugin_payload.h
+          "$PYTHON_COMMAND" scripts/build-bluetool-dylib.py --output out/b2l_bluetool_payload.h \
+            && cp out/b2l_bluetool_payload.h kernel/overlay/bsd/kern/b2l_bluetool_payload.h \
+            || echo "::warning title=BlueTool::not rebuilt; the committed payload is used"
+
+      - name: XNU source (pinned, assembled)
+        run: |
+          scripts/fetch-xnu.sh "$GITHUB_WORKSPACE/xnu"
+          python3 tools/srctree.py kernel assemble
+
+      - name: AvailabilityVersions and libfirehose_kernel
+        run: |
+          mkdir -p "$B2L_BUILD_ENV/src" "$B2L_DEPSROOT/usr/local/libexec" \
+            "$B2L_DEPSROOT/usr/local/include/firehose" "$B2L_DEPSROOT/usr/local/include/os" \
+            "$B2L_DEPSROOT/usr/local/include/kernel/firehose" "$B2L_DEPSROOT/usr/local/include/kernel/os" \
+            "$B2L_DEPSROOT/usr/local/lib/kernel"
+          fetch_pinned() {  # REPO COMMIT DIR
+            git init -q "$3"; git -C "$3" fetch -q --depth 1 "https://github.com/apple-oss-distributions/$1.git" "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+          }
+          fetch_pinned AvailabilityVersions "$AVAILABILITY_COMMIT" "$B2L_BUILD_ENV/src/AvailabilityVersions"
+          make -C "$B2L_BUILD_ENV/src/AvailabilityVersions" install DSTROOT="$B2L_DEPSROOT"
+          fetch_pinned libdispatch "$LIBDISPATCH_COMMIT" "$B2L_BUILD_ENV/src/libdispatch"
+          make -C "$GITHUB_WORKSPACE/xnu" SDKROOT=macosx KDKROOT="$KDKROOT" \
+            ARCH_CONFIGS=ARM64 TARGET_CONFIGS="DEVELOPMENT ARM64 B2L" \
+            PLATFORM=iPhoneOS PLATFORM_FOR_CONFIG=iPhoneOS SDKVERSION=26.5 \
+            OBJROOT="$GITHUB_WORKSPACE/out/xnu-hdrs/obj" SYMROOT="$GITHUB_WORKSPACE/out/xnu-hdrs/sym" \
+            DSTROOT="$B2L_DEPSROOT" installhdrs || true
+          rsync -a "$B2L_BUILD_ENV/src/libdispatch/private/firehose/" "$B2L_DEPSROOT/usr/local/include/firehose/" || true
+          rsync -a "$B2L_BUILD_ENV/src/libdispatch/os/" "$B2L_DEPSROOT/usr/local/include/os/" || true
+          rsync -a "$B2L_DEPSROOT/usr/local/include/firehose/" "$B2L_DEPSROOT/usr/local/include/kernel/firehose/" || true
+          rsync -a "$B2L_DEPSROOT/usr/local/include/os/" "$B2L_DEPSROOT/usr/local/include/kernel/os/" || true
+          printf 'export KDKROOT="%s"\nexport B2L_DEPSROOT="%s"\n' "$KDKROOT" "$B2L_DEPSROOT" > "$B2L_BUILD_ENV/env.sh"
+          bash scripts/build-firehose.sh
+
+      - name: Host tests (loader ASan/UBSan, board profiles, S10e ports)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+        run: |
+          scripts/test-loader.sh
+          python3 tests/test_board_profiles.py
+          python3 tests/test_prepare_boot_firmware.py
+          python3 tests/test_s10e_diag.py
+          python3 tests/test_ci_dtb_secrets.py
+          python3 tests/test_battery_temp.py
+          python3 tests/test_battery_wiring.py
+          python3 tests/test_brightness_port.py
+          python3 tests/test_thermal_port.py
+          python3 tests/test_blit_scaled.py
+          python3 tests/test_framebuffer_swap.py
+          python3 tests/test_package_boot.py
+          B2L_EXTERNAL_MEMORY_MAP="$MU_WORK_TREE/Platforms/Samsung/beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.c" \
+            python3 tests/test_memory_profile.py
+
+      - name: XNU kernel (DEVELOPMENT ARM64 B2L)
+        env:
+          B2L_LAUNCHD_PLIST: ${{ github.workspace }}/out/ipsw/launchd.plist
+        run: bash scripts/build-kernel.sh CWARNFLAGS=-w CXXWARNFLAGS=-w
+
+      - name: XnuLoader + ${{ env.B2L_BOARD }} firmware
+        run: WORKSPACE="$MU_WORK_TREE" bash scripts/build-boot-firmware.sh
+
+      - name: Package and verify boot.img
+        run: |
+          kernel="$(find out/xnu/obj -name mach.development.b2l -type f | head -n 1)"
+          fd="$MU_WORK_TREE/Build/${B2L_BOARD}Pkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          loader="$MU_WORK_TREE/Build/B2LXnu/RELEASE_CLANGPDB/AARCH64/XnuLoader.efi"
+          test -f "$kernel" && test -f "$fd" && test -f "$loader"
+          python3 scripts/package-boot.py --mu "$MU_WORK_TREE" --firmware "$fd" --kernel "$kernel" \
+            --loader "$loader" --output-dir out/ci-boot \
+            --max-image-bytes "$B2L_BOOT_BYTES" --boot-partition-bytes "$B2L_BOOT_BYTES"
+          python3 scripts/package-boot.py --verify out/ci-boot/boot.img
+          cp "$kernel" "$fd" "$loader" out/ci-boot/
+          cd out/ci-boot && shasum -a 256 boot.img mach.development.b2l SILICIUM_UEFI.fd XnuLoader.efi | tee SHA256SUMS
+
+      - name: Encrypt (7z AES-256, encrypted file names)
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          cd out/ci-boot
+          7zz a -t7z -mhe=on -p"$B2L_ARTIFACT_PASSWORD" "../$B2L_BOARD-boot.7z" \
+            boot.img manifest.json SHA256SUMS mach.development.b2l SILICIUM_UEFI.fd XnuLoader.efi >/dev/null
+          7zz t -p"$B2L_ARTIFACT_PASSWORD" "../$B2L_BOARD-boot.7z" >/dev/null
+          ls -l "../$B2L_BOARD-boot.7z"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.B2L_BOARD }}-boot-${{ github.run_number }}
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            out/${{ env.B2L_BOARD }}-boot.7z
+            out/ci-boot/SHA256SUMS

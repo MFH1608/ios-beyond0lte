@@ -4,10 +4,12 @@
  * 1. /dev/hakios-audio, mode 0666 (sys/hakios.audio.h of HakiOS): write() takes whole frames, s16 stereo
  *    48 kHz, never blocks, and hands them to b2l_audio_sink() (B2LAudio.h, A6), which keeps what fits;
  *    ioctl 'r' 1 = the volume iOS sets, ioctl 'r' 2 = a log line of the plug-in (audiomxd has no console).
- * 2. HakiOS's AudioServerPlugIn (MIT, Port iOS 26 to S10/audio/plugin), from SYSTEM:/B2L_HAUD_V/ to
+ * 2. HakiOS's AudioServerPlugIn (MIT, Port iOS 26 to S10/audio/plugin), from the kernel when the CI built it into
+ *    b2l_audio_plugin_payload.h, or from SYSTEM:/b2l-audio-v2/ otherwise, to
  *    /System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver/, once per version: the bundle carries an empty folder
  *    .B2L_HAUD_V; without it the bundle there is an older one, moved aside to Plug-Ins/HakiosAudio.driver.before-V first
  *    (B1L-0272: v2 = v1 + an I/O trace to this log and a clock domain).
+ * 3. /dev/hakios-haptic, the plug-in's Actuator stream; its peak drives B2LHaptic.h.
  * Kill switch: b2l_audio_ios=0 (no device, no plug-in). */
 #ifndef B2L_AUDIO_SEED_H
 #define B2L_AUDIO_SEED_H
@@ -22,7 +24,9 @@ struct b2l_haud_volume { uint32_t below, muted; };
 #define B2L_HAUD_SET_VOLUME _IOW('r', 1, struct b2l_haud_volume)
 #define B2L_HAUD_LOG        _IOW('r', 2, char[200])
 
-#define B2L_HAUD_V   "b2l-audio-v2"
+#include "b2l_audio_plugin_payload.h"   /* S10e build 28: scripts/build-audio-plugin.py (CI) */
+/* the version marker: a new one moves an older bundle aside once (the S10's SYSTEM set was b2l-audio-v2) */
+#define B2L_HAUD_V   "b2l-audio-s10e-v1"
 #define B2L_HAUD_DRV "/System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver"
 static unsigned b2l_haud_log_lines;
 
@@ -119,10 +123,23 @@ b2l_audio_seed(vfs_context_t ctx)
 		moved = !e;
 	}
 	if (!e) e = b2l_apps_directory(B2L_HAUD_DRV, ctx);
-	if (!e) e = b2l_gl_publish_one(B2L_HAUD_V "/HakiosAudio", B2L_HAUD_DRV "/HakiosAudio", B2L_HAUD_DRV "/.HakiosAudio", ctx);
-	if (!e) e = b2l_gl_publish_one(B2L_HAUD_V "/Info.plist", B2L_HAUD_DRV "/Info.plist", B2L_HAUD_DRV "/.Info.plist", ctx);
+#if B2L_HAUD_EMBEDDED
+	/* S10e build 28: the plug-in comes from the kernel (built in CI), not from SYSTEM. A file already there is kept:
+	 * audiomxd runs the binary, and the native cache may rewrite its code words on disk. */
+	if (!e && b2l_layout_exists(B2L_HAUD_DRV "/HakiosAudio", ctx) != 1) {
+		e = b2l_apps_publish(B2L_HAUD_DRV "/HakiosAudio", B2L_HAUD_DRV "/.HakiosAudio", b2l_haud_binary, sizeof(b2l_haud_binary), 0755, ctx);
+	}
+	if (!e && b2l_layout_exists(B2L_HAUD_DRV "/Info.plist", ctx) != 1) {
+		e = b2l_apps_publish(B2L_HAUD_DRV "/Info.plist", B2L_HAUD_DRV "/.Info.plist", b2l_haud_plist, sizeof(b2l_haud_plist), 0644, ctx);
+	}
+	const char *from = "kernel";
+#else
+	if (!e) e = b2l_gl_publish_one("b2l-audio-v2/HakiosAudio", B2L_HAUD_DRV "/HakiosAudio", B2L_HAUD_DRV "/.HakiosAudio", ctx);
+	if (!e) e = b2l_gl_publish_one("b2l-audio-v2/Info.plist", B2L_HAUD_DRV "/Info.plist", B2L_HAUD_DRV "/.Info.plist", ctx);
+	const char *from = "SYSTEM:/b2l-audio-v2";
+#endif
 	if (!e) e = b2l_apps_directory(B2L_HAUD_DRV "/." B2L_HAUD_V, ctx);
-	printf("B2L AUDIO: ios-seed /dev/hakios-audio major=%d node=%d plug-in %s older-moved-aside=%d publication error=%d\n",
-	    major, node != NULL, B2L_HAUD_V, moved, e);
+	printf("B2L AUDIO: ios-seed /dev/hakios-audio major=%d node=%d plug-in %s from %s older-moved-aside=%d publication error=%d\n",
+	    major, node != NULL, B2L_HAUD_V, from, moved, e);
 }
 #endif

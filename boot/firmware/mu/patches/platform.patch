@@ -120,9 +120,9 @@ index 05506efd..e44a6bd1 100644
    INF SamsungPkg/Drivers/UsiDxe/UsiDxe.inf
    INF SamsungPkg/Drivers/SpeedyDxe/SpeedyDxe.inf
    INF SamsungPkg/Drivers/HsI2cDxe/HsI2cDxe.inf
-+  # Optional sec_ts UEFI input. yap.sh --touch opens this only in the
-+  # external Mu-Silicium tree; it is deliberately absent from APRIORI.
-+  INF beyond1ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf
++  # Optional sec_ts UEFI input. scripts/prepare-boot-firmware.py --enable-touch
++  # opens this only in the disposable build tree; it is absent from APRIORI.
++  # INF beyond1ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf
    INF SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
  
 +  INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
@@ -531,8 +531,9 @@ index c91e1d37..1eaccdf2 100644
    #
    SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
    SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
-+  # Compiled for validation, but only embedded when yap.sh --touch opens the
-+  # commented INF in Include/DXE.inc.
++  # Compiled for validation, but only embedded when
++  # scripts/prepare-boot-firmware.py --enable-touch opens the commented INF in
++  # Include/DXE.inc.
 +  beyond1ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf
 +
 +[Components]
