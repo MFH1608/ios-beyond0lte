@@ -18,7 +18,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_root_rw=1` | `bsd/b2l_hfs/b2l_hfs_iokit.c:35` |
 | `b2l_system_log=1` | `bsd/dev/b2l_ufs_disk.c:416` |
 | `b2l_unsealed_root=1` | `bsd/kern/b2l_root_policy.c:16` |
-| `b2l_userspace_bootstrap=1` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:243` |
+| `b2l_userspace_bootstrap=1` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:245` |
 | `cpus=8` | `osfmk/arm64/machine_routines.c:1157`, `osfmk/i386/i386_init.c:962` |
 | `cs_enforcement_disable=1` | `bsd/kern/kern_cs.c:170` |
 | `debug=0x14e` | `osfmk/kern/debug.c:369` |
@@ -77,7 +77,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_fb_zc` | `iokit/Kernel/arm/B2LFramebuffer.cpp:1113` |
 | `b2l_flush_lazy` | `iokit/Kernel/arm/B2LMaliService.cpp:492` |
 | `b2l_fp_launchd` | `bsd/kern/b2l_bt_seed.h:73` |
-| `b2l_gl` | `bsd/kern/b2l_exec_graphics_diag.h:99`, `bsd/kern/b2l_userspace_seed.h:139` |
+| `b2l_gl` | `bsd/kern/b2l_exec_graphics_diag.h:99`, `bsd/kern/b2l_userspace_seed.h:141` |
 | `b2l_gles_app` | `bsd/kern/b2l_exec_graphics_diag.h:174` |
 | `b2l_governor` | `iokit/Kernel/arm/B2LCPU.cpp:603` |
 | `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:873` |
@@ -95,7 +95,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_late_free` | `iokit/Kernel/arm/B2LMaliService.cpp:494` |
 | `b2l_log_sec` | `osfmk/arm64/b2l_persistent_log.c:32` |
 | `b2l_mali` | `bsd/dev/b2l_mali_core.c:2442` |
-| `b2l_metal` | `bsd/kern/b2l_userspace_seed.h:155`, `iokit/Kernel/arm/B2LMetalAccel.cpp:58` |
+| `b2l_metal` | `bsd/kern/b2l_userspace_seed.h:157`, `iokit/Kernel/arm/B2LMetalAccel.cpp:58` |
 | `b2l_metal_app` | `bsd/kern/b2l_exec_graphics_diag.h:143` |
 | `b2l_metal_test` | `bsd/kern/b2l_exec_graphics_diag.h:100` |
 | `b2l_metal_ui` | `bsd/kern/b2l_exec_graphics_diag.h:50`, `iokit/Kernel/arm/B2LMetalAccel.cpp:70` |
@@ -114,7 +114,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_root_gib` | `bsd/dev/b2l_ufs_disk.c:319` |
 | `b2l_root_off_gib` | `bsd/dev/b2l_ufs_disk.c:318` |
 | `b2l_root_rw` | `bsd/b2l_hfs/b2l_hfs_iokit.c:35` |
-| `b2l_sb_inject` | `bsd/kern/b2l_exec_graphics_diag.h:198`, `bsd/kern/b2l_userspace_seed.h:248` |
+| `b2l_sb_inject` | `bsd/kern/b2l_exec_graphics_diag.h:198`, `bsd/kern/b2l_userspace_seed.h:250` |
 | `b2l_short_bt` | `bsd/kern/kern_exit.c:2135` |
 | `b2l_snap` | `iokit/Kernel/arm/B2LMaliService.cpp:493` |
 | `b2l_synth_mac` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:112` |
@@ -126,8 +126,8 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_touch_glove` | `iokit/Kernel/arm/B2LInput.cpp:128` |
 | `b2l_unsealed_root` | `bsd/kern/b2l_root_policy.c:16` |
 | `b2l_usb` | `iokit/Kernel/arm/B2LUsb.h:31` |
-| `b2l_userspace_bootstrap` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:243` |
-| `b2l_wifi` | `bsd/kern/b2l_userspace_seed.h:216`, `iokit/Kernel/arm/B2LWifi.cpp:250`, `iokit/Kernel/arm/B2LWifi.cpp:650` |
+| `b2l_userspace_bootstrap` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:245` |
+| `b2l_wifi` | `bsd/kern/b2l_userspace_seed.h:218`, `iokit/Kernel/arm/B2LWifi.cpp:250`, `iokit/Kernel/arm/B2LWifi.cpp:650` |
 | `b2l_wifi_nowrite` | `iokit/Kernel/arm/B2LWifi.cpp:251` |
 | `b2l_wifi_roam` | `iokit/Kernel/arm/B2LWifi.cpp:2641` |
 | `b2l_wifid_log` | `bsd/kern/sys_generic.c:179` |
