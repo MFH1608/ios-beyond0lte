@@ -2,6 +2,7 @@
 
 ## What works
 - BCM4375 (`B2LWifi`, `apple80211` bridge for wifid): scan, WPA2, DHCP, DNS, TLS, auto-reconnect (0204-0206); time from the PMIC RTC (0207); wifid no longer drops the link after 60 s (0209).
+- Firmware roaming is off by default (`roam_off 1`, S10e build 31): the driver performs the WPA2 handshake once per join, so a firmware roam left Safari without RX about 13 s after joining. Boot-arg `b2l_wifi_roam=1` restores firmware roaming.
 - Safari loads pages without freezing the phone since 0283: `MAP_JIT` is refused to `com.apple.WebKit*` processes, so JavaScriptCore runs without JIT ([patches/0109-b2l-webkit-no-jit.patch](../../patches/0109-b2l-webkit-no-jit.patch), boot-arg `b2l_wk_jit=1` gives JIT back). Some pages still render badly.
 - News loads articles.
 

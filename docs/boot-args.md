@@ -113,6 +113,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_root_off_gib` | `bsd/dev/b2l_ufs_disk.c:318` |
 | `b2l_root_rw` | `bsd/b2l_hfs/b2l_hfs_iokit.c:35` |
 | `b2l_sb_inject` | `bsd/kern/b2l_exec_graphics_diag.h:198`, `bsd/kern/b2l_userspace_seed.h:248` |
+| `b2l_short_bt` | `bsd/kern/kern_exit.c:2135` |
 | `b2l_snap` | `iokit/Kernel/arm/B2LMaliService.cpp:493` |
 | `b2l_synth_mac` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:112` |
 | `b2l_system_log` | `bsd/dev/b2l_ufs_disk.c:416` |
@@ -126,6 +127,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_userspace_bootstrap` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:243` |
 | `b2l_wifi` | `bsd/kern/b2l_userspace_seed.h:216`, `iokit/Kernel/arm/B2LWifi.cpp:250`, `iokit/Kernel/arm/B2LWifi.cpp:650` |
 | `b2l_wifi_nowrite` | `iokit/Kernel/arm/B2LWifi.cpp:251` |
+| `b2l_wifi_roam` | `iokit/Kernel/arm/B2LWifi.cpp:2641` |
 | `b2l_wifid_log` | `bsd/kern/sys_generic.c:179` |
 | `b2l_wk_jit` | `bsd/kern/kern_mman.c:490` |
 | `b2l_zc_async` | `iokit/Kernel/arm/B2LFramebuffer.cpp:1114` |

@@ -55,6 +55,8 @@ class BrightnessPortTests(unittest.TestCase):
         self.assertIn('__atomic_store_n(&b2l_backlight_service, bl, __ATOMIC_RELEASE);', fb)
         self.assertIn('b2l_backlight_client_crashed(p->p_comm);', patch)
         self.assertIn('!strncmp(p->p_comm, "backboardd", 10)', patch)
+        # Build 34: only a backboardd crash in its first minute removes the service.
+        self.assertIn('b2l_proc_age_ms(p) < 60000', patch)
 
     def test_panel_dcs_host_test(self):
         with tempfile.TemporaryDirectory() as td:

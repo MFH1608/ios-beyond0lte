@@ -10,7 +10,7 @@
 
    Without the table and the calibration, backboardd crashes in CoreBrightness (B1L-0361..0369). Putting `backlight-control` on `AppleCLCD` itself makes iOS crawl (B1L-0363..0364).
 2. **Requests.** `setProperties` receives `brightness-nits` (16.16 nits at every level; plain nits <= 2000 are still accepted for hand tests and older NVRAM values) and `DisplayBrightnessNitsNVRAM`, and only records them through `b2l_panel_request`. It never touches the panel. The NVRAM value is used until the first live request.
-3. **Crash guard** (ported from S10e build 26). A `backboardd` exception while the service is published calls `b2l_backlight_client_crashed()` from `bsd/kern/kern_exit.c` (`kernel/patches/ipc-diag.patch`), which removes the service so the next `backboardd` starts without it instead of reboot-looping.
+3. **Crash guard** (ported from S10e builds 26/34). A `backboardd` exception in its first 60 s while the service is published calls `b2l_backlight_client_crashed()` from `bsd/kern/kern_exit.c` (`kernel/patches/ipc-diag.patch`), which removes the service so the next `backboardd` starts without it instead of reboot-looping; later crashes leave brightness alone.
 4. **Panel thread** (`drivers/display/B2LPanel.h`). It sends DCS commands through DSIM0 (0x19080000), left in command mode by S-Boot:
    - one path, under `b2l_dsi_lock`, outside the swap path, every wait bounded (50 ms per packet, 100 ms per read);
    - closed list of commands: level-2 key (`F0`), AOR (`B1`, only within the board's normal table) and gamma update (`F7 03`);
