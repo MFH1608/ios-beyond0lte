@@ -3,7 +3,8 @@
 # Téléphone cible : Galaxy S10e SM-G970F (beyond0lte), en TWRP.
 # ⚠️ Écriture réelle sur les partitions. Gardes obligatoires avant chaque écriture.
 # Variables : ADB (défaut: adb), B2L_SERIAL, B2L_MODEL (défaut: SM-G970F),
-#             IMAGES_DIR (défaut: flash-kit/images).
+#             IMAGES_DIR (défaut: flash-kit/images), IMAGES (défaut: "boot system userdata").
+# Exemple pour ne flasher que BOOT : IMAGES=boot tools/flash-kit/flash-images.sh
 
 set -euo pipefail
 
@@ -30,16 +31,19 @@ if [ "$MODEL" != "$EXPECTED_MODEL" ]; then
   echo "ERREUR : modèle inattendu ($MODEL != $EXPECTED_MODEL)"
   exit 1
 fi
-UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r')
-if [ "$UID" != "0" ]; then
-  echo "ERREUR : pas root (uid=$UID)"
+DEV_UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r')
+if [ "$DEV_UID" != "0" ]; then
+  echo "ERREUR : pas root (uid=$DEV_UID)"
   exit 1
 fi
 echo "Téléphone vérifié : TWRP root, $EXPECTED_MODEL"
 echo ""
 
-# 2. Vérifier que les images existent
-for img in boot.img system.img userdata.img; do
+# 2. Vérifier que les images demandées existent
+IMAGES="${IMAGES:-boot system userdata}"
+for name in $IMAGES; do
+  case "$name" in boot|system|userdata) ;; *) echo "ERREUR : nom d'image inconnu : $name"; exit 1;; esac
+  img="$name.img"
   if [ ! -f "$IMAGES_DIR/$img" ]; then
     echo "ERREUR : $IMAGES_DIR/$img introuvable."
     echo "   Génère l'image avec la chaîne de build, puis place-la ici."
@@ -62,7 +66,7 @@ guard_write() {
     echo "  GARDE ÉCHEC : taille $name = $actual (attendu $expected_size)"
     return 1
   fi
-  mounted=$($ADB shell "grep -q '^$dev ' /proc/mounts && echo oui || echo non" </dev/null 2>/dev/null | tr -d '\r')
+  mounted=$($ADB shell "for src in \$(awk '\$1 ~ /^\/dev\// {print \$1}' /proc/mounts); do [ \"\$(readlink -f \$src)\" = '$dev' ] && echo oui && break; done; true" </dev/null 2>/dev/null | tr -d '\r')
   if [ "$mounted" = "oui" ]; then
     echo "  GARDE ÉCHEC : $name est monté"
     return 1
@@ -121,22 +125,31 @@ flash_one() {
   echo ""
 }
 
-# 5. Flash boot (sda14, 57 671 680 octets)
-flash_one "boot" "sda14" "$BOOT_BYTES" "$IMAGES_DIR/boot.img"
-
-# 6. Flash system (sda25, 5 976 883 200 octets) — grosse image, utiliser chunks si > 5 Gio
-# Ici on tente dd direct ; si le téléphone stalle, utiliser flash-chunked.sh à la place.
-flash_one "system" "sda25" "$SYSTEM_BYTES" "$IMAGES_DIR/system.img"
-
-# 7. Flash userdata (sda31, 119 126 622 208 octets) — TRÈS grosse image
-# Utiliser flash-chunked.sh pour les gros volumes.
-echo "=== Flash de userdata (sda31) ==="
-echo "ATTENTION : userdata fait ~111 Gio. Utilise flash-chunked.sh pour une écriture par chunks vérifiés."
-echo "Exemple :"
-echo "  flash-chunked.sh $IMAGES_DIR/userdata.img userdata /dev/block/sda31 $USERDATA_BYTES"
+# 5. Vérifier toutes les partitions demandées AVANT la moindre écriture
+for name in $IMAGES; do
+  case "$name" in
+    boot) guard_write boot sda14 "$BOOT_BYTES" || exit 1 ;;
+    system) guard_write system sda25 "$SYSTEM_BYTES" || exit 1 ;;
+    userdata) guard_write userdata sda31 "$USERDATA_BYTES" || exit 1 ;;
+  esac
+done
+echo "Gardes OK pour : $IMAGES"
 echo ""
-echo "Si tu veux quand même tenter un dd direct (déconseillé pour une si grosse image) :"
-echo "  flash_one userdata sda31 $USERDATA_BYTES $IMAGES_DIR/userdata.img"
+
+# 6. BOOT (sda14, 57 671 680 octets) : petit, dd direct avec readback
+case " $IMAGES " in *" boot "*) flash_one "boot" "sda14" "$BOOT_BYTES" "$IMAGES_DIR/boot.img" ;; esac
+
+# 7. SYSTEM (sda25, 5 976 883 200 octets) et USERDATA (sda31, 119 126 622 208 octets) :
+# trop gros pour /tmp (tmpfs 2.5 GiB), écriture par chunks vérifiés de 512 MiB.
+CHUNKED="$SCRIPT_DIR/../host/flash-chunked.sh"
+if [[ " $IMAGES " == *" system "* ]]; then
+  echo "=== Flash de system (sda25, chunks vérifiés) ==="
+  ADB="$ADB" B2L_SERIAL="${B2L_SERIAL:-}" B2L_MODEL="$EXPECTED_MODEL" bash "$CHUNKED" "$IMAGES_DIR/system.img" system /dev/block/sda25 "$SYSTEM_BYTES"
+fi
+if [[ " $IMAGES " == *" userdata "* ]]; then
+  echo "=== Flash de userdata (sda31, chunks vérifiés) ==="
+  ADB="$ADB" B2L_SERIAL="${B2L_SERIAL:-}" B2L_MODEL="$EXPECTED_MODEL" bash "$CHUNKED" "$IMAGES_DIR/userdata.img" userdata /dev/block/sda31 "$USERDATA_BYTES"
+fi
 
 echo ""
 echo "=== Flash terminé ==="

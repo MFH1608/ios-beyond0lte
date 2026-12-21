@@ -23,10 +23,10 @@ fi
 echo "   OK : téléphone en TWRP"
 
 # 2. Root
-UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r' || echo "?")
-echo "-> UID sur le téléphone : $UID"
-if [ "$UID" != "0" ]; then
-  echo "ERREUR : le téléphone n'est pas root (uid=$UID)"
+DEV_UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r' || echo "?")
+echo "-> UID sur le téléphone : $DEV_UID"
+if [ "$DEV_UID" != "0" ]; then
+  echo "ERREUR : le téléphone n'est pas root (uid=$DEV_UID)"
   exit 1
 fi
 echo "   OK : root (uid=0)"
@@ -50,7 +50,8 @@ for entry in "boot:sda14:57671680" "system:sda25:5976883200" "userdata:sda31:119
   size="${rest##*:}"
   dev=$($ADB shell readlink -f /dev/block/by-name/$name 2>/dev/null </dev/null | tr -d '\r' || echo "?")
   actual=$($ADB shell blockdev --getsize64 "$dev" 2>/dev/null </dev/null | tr -d '\r' || echo "?")
-  mounted=$($ADB shell "grep -q '^$dev ' /proc/mounts && echo MONTÉ || echo libre" </dev/null 2>/dev/null | tr -d '\r')
+  mounted=$($ADB shell "for src in \$(awk '\$1 ~ /^\/dev\// {print \$1}' /proc/mounts); do [ \"\$(readlink -f \$src)\" = '$dev' ] && echo MONTÉ && break; done; true" </dev/null 2>/dev/null | tr -d '\r')
+  [ -n "$mounted" ] || mounted=libre
   echo "  $name -> $dev (attendu /dev/block/$blk) | taille: $actual (attendu $size) | $mounted"
   if [ "$dev" != "/dev/block/$blk" ]; then
     echo "   ERREUR : $name ne pointe pas vers /dev/block/$blk"
@@ -61,8 +62,12 @@ for entry in "boot:sda14:57671680" "system:sda25:5976883200" "userdata:sda31:119
     exit 1
   fi
   if [ "$mounted" != "libre" ]; then
-    echo "   ERREUR : $name est monté ($mounted)"
-    exit 1
+    if [ "$name" = "userdata" ]; then
+      echo "   ATTENTION : userdata est monté (TWRP /data) — à démonter (umount /data /sdcard) avant de flasher userdata"
+    else
+      echo "   ERREUR : $name est monté ($mounted)"
+      exit 1
+    fi
   fi
 done
 

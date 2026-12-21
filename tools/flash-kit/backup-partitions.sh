@@ -28,9 +28,9 @@ if [ "$MODEL" != "$EXPECTED_MODEL" ]; then
   echo "ERREUR : modèle inattendu ($MODEL != $EXPECTED_MODEL)"
   exit 1
 fi
-UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r')
-if [ "$UID" != "0" ]; then
-  echo "ERREUR : le téléphone n'est pas root (uid=$UID)"
+DEV_UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r')
+if [ "$DEV_UID" != "0" ]; then
+  echo "ERREUR : le téléphone n'est pas root (uid=$DEV_UID)"
   exit 1
 fi
 
@@ -77,7 +77,7 @@ for entry in "${PARTS[@]}"; do
   echo "  Bloc : $dev"
 
   # Vérifier que ce n'est pas monté
-  mounted=$($ADB shell "grep -q '^$dev ' /proc/mounts && echo oui || echo non" </dev/null 2>/dev/null | tr -d '\r')
+  mounted=$($ADB shell "awk -v d='$dev' -v n='$name' '\$1==d || \$1 ~ (\"/by-name/\" n \"\$\") {found=1} END{print found?\"oui\":\"non\"}' /proc/mounts" </dev/null 2>/dev/null | tr -d '\r')
   if [ "$mounted" = "oui" ]; then
     echo "  SKIP : $name est monté, ne peut pas être sauvé à chaud"
     continue

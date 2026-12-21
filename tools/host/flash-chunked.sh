@@ -6,7 +6,9 @@
 #   e.g. flash-chunked.sh ios26-userdata.hfs.img userdata /dev/block/sda31 119126622208
 set -euo pipefail
 image=$1 name=$2 block=$3 partition_bytes=$4
-adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
+adb="${ADB:-adb}"
+if [[ -n "${B2L_SERIAL:-}" ]]; then adb="$adb -s $B2L_SERIAL"; fi
+[[ "$adb" != *" -s "* ]] || true
 model="${B2L_MODEL:-SM-G970F}"
 chunk=$((512 * 1024 * 1024)); bs=$((4 * 1024 * 1024)); per=$((chunk / bs))
 size=$(stat -f %z "$image" 2>/dev/null || stat -c %s "$image")
@@ -18,7 +20,7 @@ guard() {
   $adb shell "[ \"\$(id -u)\" = 0 ] && [ \"\$(getprop ro.boot.em.model)\" = $model ] &&
     [ \"\$(readlink -f /dev/block/by-name/$name)\" = $block ] &&
     [ \"\$(blockdev --getsize64 $block)\" = $partition_bytes ] &&
-    ! grep -q '^$block ' /proc/mounts && echo GUARD_OK" | grep -q GUARD_OK ||
+    ! (for src in \$(awk '\$1 ~ /^\/dev\// {print \$1}' /proc/mounts); do [ \"\$(readlink -f \$src)\" = '$block' ] && exit 0; done; exit 1) && echo GUARD_OK" | grep -q GUARD_OK ||
     { echo "guard failed: identity, partition or mount state changed" >&2; exit 1; }
 }
 
