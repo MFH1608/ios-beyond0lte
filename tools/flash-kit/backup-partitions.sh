@@ -1,46 +1,63 @@
 #!/bin/bash
-# backup-partitions.sh — Sauvegarde les partitions importantes avant toute modification
-# Utilise adb depuis TWRP. Sauvegarde dans flash-kit/backup-<date>/
-# Ne touche AUCUNE partition en écriture (lecture seule).
+# backup-partitions.sh — Sauvegarde les partitions importantes avant toute modification.
+# Utilise adb depuis TWRP. Ne touche AUCUNE partition en écriture (lecture seule).
+# Variables : ADB (défaut: adb), B2L_SERIAL, B2L_MODEL (défaut: SM-G970F),
+#             BACKUP_DIR (défaut: flash-kit/backup-<date>).
 
 set -euo pipefail
 
-ADB="${ADB:-$HOME/Developer/android/platform-tools/adb}${B2L_SERIAL:+ -s $B2L_SERIAL}"
+ADB="${ADB:-adb}"
+if [[ -n "${B2L_SERIAL:-}" ]]; then ADB="$ADB -s $B2L_SERIAL"; fi
+EXPECTED_MODEL="${B2L_MODEL:-SM-G970F}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATE=$(date +%Y%m%d_%H%M%S)
-BACKUP_DIR="$HOME/Developer/Port iOS 26 to S10/flash-kit/backup-$DATE"
+BACKUP_DIR="${BACKUP_DIR:-$SCRIPT_DIR/backup-$DATE}"
 
 echo "=== Sauvegarde des partitions importantes ==="
 echo "Répertoire de destination : $BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"
 
 # Vérification préalable
-STATE=$($adb get-state 2>/dev/null </dev/null || echo "unknown")
+STATE=$($ADB get-state 2>/dev/null </dev/null || echo "unknown")
 if [ "$STATE" != "recovery" ]; then
   echo "ERREUR : le téléphone n'est pas en TWRP. État : $STATE"
   exit 1
 fi
-MODEL=$($adb shell getprop ro.boot.em.model 2>/dev/null </dev/null | tr -d '\r')
-if [ "$MODEL" != "SM-G973F" ]; then
-  echo "ERREUR : modèle inattendu ($MODEL)"
+MODEL=$($ADB shell getprop ro.boot.em.model 2>/dev/null </dev/null | tr -d '\r')
+if [ "$MODEL" != "$EXPECTED_MODEL" ]; then
+  echo "ERREUR : modèle inattendu ($MODEL != $EXPECTED_MODEL)"
+  exit 1
+fi
+UID=$($ADB shell id -u 2>/dev/null </dev/null | tr -d '\r')
+if [ "$UID" != "0" ]; then
+  echo "ERREUR : le téléphone n'est pas root (uid=$UID)"
   exit 1
 fi
 
-echo "Téléphone vérifié : TWRP root, SM-G973F"
+echo "Téléphone vérifié : TWRP root, $EXPECTED_MODEL"
 echo ""
 
-# Liste des partitions à sauvegarder (nom:bloc:taille_attendue)
-# La taille est vérifiée si connue, sinon on lit jusqu'à la fin
+# Liste des partitions à sauvegarder (nom:bloc:taille_attendue), mesurée sur SM-G970F.
 declare -a PARTS=(
   "boot:sda14:57671680"
-  "system:sda25:7340032000"
-  "userdata:sda34:499641200640"
+  "system:sda25:5976883200"
+  "userdata:sda31:119126622208"
   "recovery:sda15:67633152"
   "dtb:sda12:8388608"
   "dtbo:sda13:8388608"
-  "vbmeta:sda11:0"         # taille inconnue, lecture brute
-  "efs:sda3:0"
-  "sec_efs:sda7:0"
-  "cpefs:sdd1:0"
+  "vbmeta:sda23:65536"
+  "efs:sda3:20971520"
+  "sec_efs:sda7:20971520"
+  "cpefs:sdd1:6291456"
+  "radio:sda16:52428800"
+  "keystorage:sda6:524288"
+  "steady:sda9:4194304"
+  "persistent:sda18:524288"
+  "misc:sda19:1048576"
+  "param:sda4:8388608"
+  "up_param:sda5:8388608"
+  "uh:sda10:2097152"
+  "uhcfg:sda11:4194304"
 )
 
 for entry in "${PARTS[@]}"; do
@@ -52,7 +69,7 @@ for entry in "${PARTS[@]}"; do
   echo "--- Sauvegarde de $name ($blk) ---"
 
   # Vérifier que le bloc existe
-  dev=$($adb shell readlink -f /dev/block/by-name/$name 2>/dev/null </dev/null | tr -d '\r' || echo "")
+  dev=$($ADB shell readlink -f /dev/block/by-name/$name 2>/dev/null </dev/null | tr -d '\r' || echo "")
   if [ -z "$dev" ]; then
     echo "  SKIP : bloc by-name/$name introuvable"
     continue
@@ -60,46 +77,38 @@ for entry in "${PARTS[@]}"; do
   echo "  Bloc : $dev"
 
   # Vérifier que ce n'est pas monté
-  mounted=$(adb shell "grep -q '^$dev ' /proc/mounts && echo oui || echo non" </dev/null 2>/dev/null | tr -d '\r')
+  mounted=$($ADB shell "grep -q '^$dev ' /proc/mounts && echo oui || echo non" </dev/null 2>/dev/null | tr -d '\r')
   if [ "$mounted" = "oui" ]; then
     echo "  SKIP : $name est monté, ne peut pas être sauvé à chaud"
     continue
   fi
 
-  # Déterminer la taille à copier
-  if [ "$size" != "0" ]; then
-    actual=$($adb shell blockdev --getsize64 $dev 2>/dev/null </dev/null | tr -d '\r')
-    if [ "$actual" != "$size" ]; then
-      echo "  ERREUR : taille inattendue pour $name ($actual != $size)"
-      continue
-    fi
-    count=$(( size / (4*1024*1024) ))
-    bs=$((4*1024*1024))
-  else
-    # Taille inconnue : lire tout en 4 Mio chunks
-    bs=$((4*1024*1024))
-    count=""
+  # Taille attendue vérifiée avant lecture
+  actual=$($ADB shell blockdev --getsize64 "$dev" 2>/dev/null </dev/null | tr -d '\r')
+  if [ "$actual" != "$size" ]; then
+    echo "  ERREUR : taille inattendue pour $name ($actual != $size)"
+    continue
   fi
 
-  # Sauvegarde via dd + hash sur le téléphone, puis pull
-  echo "  Lecture de $name vers le Mac..."
-  if [ -n "$count" ]; then
-    $adb shell "dd if=$dev bs=$bs count=$count 2>/dev/null | sha256sum" </dev/null | tee "$BACKUP_DIR/${name}.sha256.phone"
-  else
-    $adb shell "dd if=$dev bs=$bs 2>/dev/null | sha256sum" </dev/null | tee "$BACKUP_DIR/${name}.sha256.phone"
-  fi
+  # Sauvegarde via hash sur le téléphone, puis pull
+  echo "  Lecture de $name vers l'hôte..."
+  $ADB shell "dd if=$dev bs=4194304 2>/dev/null | sha256sum" </dev/null | tee "$BACKUP_DIR/${name}.sha256.phone"
 
-  $adb pull /dev/block/by-name/$name "$BACKUP_DIR/${name}.img" 2>/dev/null || {
+  $ADB pull "$dev" "$BACKUP_DIR/${name}.img" </dev/null 2>/dev/null || {
     echo "  ERREUR : échec du pull de $name"
     continue
   }
 
-  # Vérifier le hash côté Mac
-  MAC_HASH=$(shasum -a 256 "$BACKUP_DIR/${name}.img" | cut -d' ' -f1)
+  # Vérifier le hash côté hôte
+  if command -v shasum >/dev/null 2>&1; then
+    HOST_HASH=$(shasum -a 256 "$BACKUP_DIR/${name}.img" | cut -d' ' -f1)
+  else
+    HOST_HASH=$(sha256sum "$BACKUP_DIR/${name}.img" | cut -d' ' -f1)
+  fi
   PHONE_HASH=$(head -c 64 "$BACKUP_DIR/${name}.sha256.phone")
   echo "  Hash téléphone : $PHONE_HASH"
-  echo "  Hash Mac       : $MAC_HASH"
-  if [ "$MAC_HASH" = "$PHONE_HASH" ]; then
+  echo "  Hash hôte      : $HOST_HASH"
+  if [ "$HOST_HASH" = "$PHONE_HASH" ]; then
     echo "  OK : hash identique"
   else
     echo "  ERREUR : hash différent ! Le fichier peut être corrompu."

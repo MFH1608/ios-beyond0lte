@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause
- * Eight-CPU A55/A75/M4, non-SPTM XNU ARM64 handoff for the existing beyond2lte UEFI.
+ * Eight-CPU A55/A75/M4, non-SPTM XNU ARM64 handoff for the existing Samsung Exynos 9820 UEFI.
  * No partition writes or synthetic entropy. UefiMain shows the boot menu (BootMenuEfi.c); B2lBootXnu loads and
  * starts XNU and returns only when it fails before ExitBootServices, with everything it allocated freed.
  */
@@ -227,7 +227,7 @@ STATIC EFI_STATUS B2lBootXnu(EFI_HANDLE ImageHandle, BOOLEAN Macos)
     struct b2l_boot_args *Args;
     int ParseResult;
     ZeroMem(&Dt, sizeof(Dt));
-    Print(L"beyond2lte XNU ARM64 loader (eight CPU, M4 trial)\r\n");
+    Print(L"%a XNU ARM64 loader (eight CPU, M4 trial)\r\n", B2L_BOARD_NAME);
     if (ReadCurrentEl() != 1) {
         Print(L"Unsupported CurrentEL: EL1 is required.\r\n");
         return EFI_UNSUPPORTED;

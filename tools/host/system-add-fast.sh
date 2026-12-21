@@ -9,13 +9,18 @@
 #      and reads back every changed run, and saves the new image's block hashes for the next time (SAVE_HOST_HASHES).
 set -euo pipefail
 V=$1
-T=$HOME/Developer/s10-port/b1l-tools
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+S10_PORT="${S10_PORT:-$HOME/Developer/s10-port}"
+REPO="${B2L_ROOT:-$(cd "$HERE/../.." && pwd)}"
+T="${B1L_TOOLS:-$HERE}"
 A="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
-L=$HOME/Developer/s10-port/beyond2lte-ios/out/live
-O=${GL_BUILD:-$HOME/Developer/s10-port/build-gl}/$V
-DEV=/dev/block/sda25; BYTES=7340032000
+L="${B2L_LIVE_DIR:-$REPO/out/live}"
+O=${GL_BUILD:-$S10_PORT/build-gl}/$V
+DEV="${B2L_SYSTEM_BLOCK:-/dev/block/sda25}"; BYTES="${B2L_SYSTEM_BYTES:-5976883200}"
+MODEL="${B2L_MODEL:-SM-G970F}"
 [ -d "$O" ]
 [ "$($A get-state </dev/null)" = recovery ]
+[ "$($A shell getprop ro.boot.em.model </dev/null | tr -d '\r')" = "$MODEL" ]
 cd "$L"
 start=$(date +%s)
 echo "phone: hashing SYSTEM in place..."
@@ -57,16 +62,16 @@ mkdir -p "$mnt/$V"
 for f in "$O"/*; do [ -f "$f" ] && ditto --nohfsCompression "$f" "$mnt/$V/$(basename "$f")"; done
 shasum -a 256 "$mnt/$V"/*
 # B1L-0149: Broadcom WiFi firmware + NVRAM for B2LWifi (read by the kernel at seed time), kept out of git
-WF=$HOME/Developer/s10-port/device-s10/wifi-bt-fw/system
+WF="${B2L_WIFI_FW_DIR:-$S10_PORT/device-s10/wifi-bt-fw/system}"
 if [ -d "$WF" ]; then
 	mkdir -p "$mnt/b2l-wifi"
 	for f in "$WF"/*; do [ -f "$f" ] && ditto --nohfsCompression "$f" "$mnt/b2l-wifi/$(basename "$f")"; done
 	shasum -a 256 "$mnt/b2l-wifi"/*
 fi
 sync; hdiutil detach "$mnt" >/dev/null
-cd "$HOME/Developer/s10-port/beyond2lte-ios"
+cd "$REPO"
 DEV_HASHES="$L/phone.blockhashes" SAVE_HOST_HASHES="$L/b1l-system-$V.blockhashes" \
-	bash "$T/flash-delta.sh" "out/live/b1l-system-$V.img" system $DEV $BYTES </dev/null
+	bash "$T/flash-delta.sh" "$L/b1l-system-$V.img" system $DEV $BYTES </dev/null
 cd "$L"; rm -f b1l-system-live.img; cp -c "b1l-system-$V.img" b1l-system-live.img
 mv "b1l-system-$V.blockhashes" b1l-system-live.blockhashes
 echo "SYSTEM-OK in $(( $(date +%s) - start )) s"

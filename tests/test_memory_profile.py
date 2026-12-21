@@ -21,6 +21,14 @@ class Tests(unittest.TestCase):
         self.assertIn('"Samsung U-H EL2"',result)
         self.assertIn('"B2L absent DDR", 0xBAB00000ULL',result)
         with self.assertRaises(ValueError):prep.xnu_memory_profile('unknown profile','beyond2lte')
+    def test_beyond0lte_6g_live_profile(self):
+        original='  {"Samsung U-H EL2", 0x87000000, 0x200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},\n  {"Lower dynamic guard", 0x80000000, 0x07000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},\n  // DDR Regions\n'+OLD+'\n'
+        result=prep.xnu_memory_profile(original,'beyond0lte')
+        self.assertIn('"B2L DT camera", 0x99000000ULL, 0xE400000ULL',result)
+        self.assertIn('"B2L DT el2_earlymem", 0x97E000000ULL, 0x2000000ULL',result)
+        self.assertIn('"B2L DT mm_debug", 0x91200000ULL, 0x1000ULL',result)
+        self.assertIn('"B2L absent DDR", 0xE0000000ULL, 0x1900000ULL',result)
+        self.assertIn('"Samsung U-H EL2"',result)
     def test_real_external_source_if_supplied(self):
         source=os.environ.get('B2L_EXTERNAL_MEMORY_MAP')
         if not source:self.skipTest('optional external source audit')

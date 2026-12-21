@@ -96,7 +96,7 @@ claim that the connected phone's BOOT partition has that capacity**. Pass
 `--boot-partition-bytes` only after reading the real beyond2lte partition size.
 
 Outputs are `boot.img`, `manifest.json`, and an ordinary distribution archive
-`beyond2lte-xnu-boot.tar`. The archive is not an Odin AP package. Intermediate
+`{board}-xnu-boot.tar` (for example `beyond0lte-xnu-boot.tar`). The archive is not an Odin AP package. Intermediate
 components are retained under `components/` for inspection.
 
 The script checks the Android header, trailer bounds, physical FD layout, and

@@ -81,7 +81,7 @@ int b2l_build_device_tree(void *buffer, b2l_size capacity,
      * Select the D94 resources actually shipped in this source image. The
      * Samsung driver-compatible property and physical hardware stay separate. */
     text_prop(&w, &root, "target-type", "D94");
-    text_prop(&w, &root, "compatible", "samsung,beyond2lte");
+    text_prop(&w, &root, "compatible", "samsung," B2L_BOARD_NAME);
     prop(&w, &root, "#address-cells", &two, 4);
     prop(&w, &root, "#size-cells", &two, 4);
     chosen = begin(&w, &root, "chosen");
@@ -116,7 +116,7 @@ int b2l_build_device_tree(void *buffer, b2l_size capacity,
         prop(&w,&chosen,"b2l,secondary-trampoline",range,sizeof(range));
     }
     if(c->touch_status[0]==1)prop(&w,&chosen,"b2l,touch-status",c->touch_status,sizeof(c->touch_status));
-    text_prop(&w, &chosen, "firmware-version", "beyond2lte-ios EFI loader");
+    text_prop(&w, &chosen, "firmware-version", B2L_BOARD_NAME "-ios EFI loader");
     text_prop(&w, &chosen, "stdout-path", "/framebuffer");
     /* XNU requires this container even without a TrustCache or AuxKC.
      * Omit range properties unless an actual corresponding payload exists. */
@@ -131,7 +131,7 @@ int b2l_build_device_tree(void *buffer, b2l_size capacity,
     product = begin(&w, &root, "product");
     text_prop(&w, &product, "product-name", "iPhone 16 Pro Max");
     text_prop(&w, &product, "model", "iPhone17,2");
-    text_prop(&w, &product, "board-config", "beyond2lte");
+    text_prop(&w, &product, "board-config", B2L_BOARD_NAME);
     /* Native MobileGestalt reads artwork traits from /product, independently
      * of hw.machine. Product/idiom/subtype/scale follow the source d94ap
      * asset profile; the physical framebuffer geometry remains c->video.
@@ -200,7 +200,7 @@ int b2l_build_device_tree(void *buffer, b2l_size capacity,
     end(&w, &gic);
     if (c->video.base) {
         struct node display = begin(&w, &arm_io, "disp0");
-        text_prop(&w, &display, "compatible", "samsung,beyond2lte-display");
+        text_prop(&w, &display, "compatible", "samsung," B2L_BOARD_NAME "-display");
         /* Native IOMobileFramebuffer counts only display-subsystem DT children. */
         text_prop(&w, &display, "device_type", "display-subsystem");
         b2l_u64 display_regs[] = {c->video.base, c->video.row_bytes * c->video.height};

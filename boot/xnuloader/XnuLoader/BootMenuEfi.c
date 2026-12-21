@@ -20,6 +20,7 @@
 #include "b2l_soc.h"
 #include "BootPayload.h"
 #include "BootMenuDraw.h"
+#include "BoardIdentity.h"
 
 #ifndef B2L_MENU_TIMEOUT_S
 #define B2L_MENU_TIMEOUT_S 5        /* build option: -D B2L_MENU_TIMEOUT_S=n, 0 = no automatic boot */
@@ -104,7 +105,7 @@ Draw(CONST struct b2l_menu *Menu, UINT64 Now, CONST CHAR8 *Note, CONST CHAR8 *St
             return;
     }
     gST->ConOut->ClearScreen(gST->ConOut);
-    Print(L"iOS 26 - Galaxy S10\r\n\r\n");
+    Print(L"iOS 26 - %a\r\n\r\n", B2L_BOARD_PRODUCT);
     for (UINTN I = 0; I < B2L_MENU_COUNT; I++)
         Print(L" %s %s\r\n", I == Menu->selected ? L">" : L" ", mItems[I]);
     Print(L"\r\nVolume +/-: move    Power: select    Bixby: stop the timer\r\n");

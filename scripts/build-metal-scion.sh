@@ -7,7 +7,7 @@
 set -euo pipefail
 V=${V:-b2l-metal-v180}
 R=$(cd "$(dirname "$0")/.." && pwd)
-O=~/Developer/s10-port/build-metal/$V
+O="${BUILD_METAL:-$HOME/Developer/s10-port/build-metal}/$V"
 T=$O.src
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 CC="xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -isysroot $SDK -O2 -fno-ptrauth-returns -fno-ptrauth-calls -Wno-deprecated-declarations -Wno-unused"   # B1L-0075/0076: no signed returns or calls (no PAC on the Exynos; the kernel accepts unsigned pointers)

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "../boot/xnuloader/XnuLoader/DeviceTree.h"
+#include "../boot/xnuloader/XnuLoader/BoardIdentity.h"
+#define B2L_ROOT_COMPAT "samsung," B2L_BOARD_NAME
 static unsigned seed_properties, memory_map_nodes, defaults_nodes, ctrr_properties;
 static unsigned boot_lun_properties, secondary_properties;
 static unsigned development_security_properties, wifi_mac_properties, sleep_disabled_properties;
@@ -86,7 +88,7 @@ static size_t decode(const unsigned char *buf, size_t size, size_t off,
         if (!strcmp(name,"graphics-featureset-class") || !strcmp(name,"graphics-featureset-fallbacks")) assert(len==sizeof("GLES2,0") && !memcmp(buf+off,"GLES2,0",len));
         if (!strcmp(name,"target-type")) { ++target_type_properties; assert(depth==0 && len==sizeof("D94") && !memcmp(buf+off,"D94",len)); }
         if (!strcmp(name,"model")) assert(len==sizeof("iPhone17,2") && !memcmp(buf+off,"iPhone17,2",len));
-        if (!strcmp(name,"compatible") && depth==0) assert(len==sizeof("samsung,beyond2lte") && !memcmp(buf+off,"samsung,beyond2lte",len));
+        if (!strcmp(name,"compatible") && depth==0) assert(len==sizeof(B2L_ROOT_COMPAT) && !memcmp(buf+off,B2L_ROOT_COMPAT,len));
         if (!strcmp(name,"home-button-type")) assert(depth==1 && node_name && !strcmp(node_name,"buttons") && len==4 && read32(buf+off)==2);
         if (!strcmp(name,"device_type")) assert(len && buf[off+len-1]==0);
         if (!strcmp(name,"device_type") && node_name && !strcmp(node_name,"disp0")) {
@@ -138,7 +140,7 @@ int main(void)
     c.touch_status[0]=1;c.touch_status[1]=0x123;
     c.secondary_base=0xceffc000;c.secondary_size=16384;
     c.native_cache_base=c.memory_base+32*1024*1024;c.native_cache_size=128*1024*1024;
-    c.video.base=0xca000000; c.video.row_bytes=1440*4; c.video.width=1440; c.video.height=3040;
+    c.video.base=0xca000000; c.video.row_bytes=1080*4; c.video.width=1080; c.video.height=2280;
     _Static_assert(B2L_SEED_BYTES == 256, "XNU PRNG seed length");
     for(unsigned i=0;i<B2L_SEED_BYTES;++i)c.random_seed[i]=(unsigned char)(i+1);
     assert(b2l_build_device_tree(buf,sizeof(buf),&c,&used)==0);

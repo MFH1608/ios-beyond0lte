@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test deterministic firmware launch preparation without a phone or full Mu tree."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -25,11 +26,11 @@ RAM_SOURCE = ("STATIC EFI_PHYSICAL_ADDRESS MemoryStart;\n"
 
 
 class PreparationTests(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, board="beyond0lte"):
         (root / "Mu_Basecore").mkdir()
         files = {
-            "Platforms/Samsung/beyond2ltePkg/beyond2lte.dsc": "[PcdsFixedAtBuild]\n  gPcBdsPkgTokenSpaceGuid.PcdShellFile|{ 0 }\n[LibraryClasses]\n MemoryMapLib|beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.inf\n",
-            "Platforms/Samsung/beyond2ltePkg/beyond2lte.fdf": "[FV.FvMain]\n[FV.FVMAIN_COMPACT]\n",
+            f"Platforms/Samsung/{board}Pkg/{board}.dsc": f"[PcdsFixedAtBuild]\n  gPcBdsPkgTokenSpaceGuid.PcdShellFile|{{ 0 }}\n[LibraryClasses]\n MemoryMapLib|{board}Pkg/Library/MemoryMapLib/MemoryMapLib.inf\n",
+            f"Platforms/Samsung/{board}Pkg/{board}.fdf": "[FV.FvMain]\n[FV.FVMAIN_COMPACT]\n",
             BINDINGS: "PlatformBootManagerLib|SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf\n",
             MANAGER: """VOID PlatformBootManagerBeforeConsole () {
   MsBootOptionsLibRegisterDefaultBootOptions ();
@@ -41,7 +42,7 @@ VOID PlatformBootManagerAfterConsole () {
             INF: "[LibraryClasses]\n  PcdLib\n[Pcd]\n  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut\n",
             GIC: "VOID ArmGicV2DisableInterruptInterface (UINTN GicInterruptInterfaceBase) { OriginalDisable (); }\n"
                  "VOID GicV2ExitBootServicesEvent (EFI_EVENT Event, VOID *Context) { OriginalDrain (); }\n",
-            "Platforms/Samsung/beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.c": '  // DDR Regions\n  {"Upper bank guard", 0x980000000ULL, 0x080000000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},\n',
+            f"Platforms/Samsung/{board}Pkg/Library/MemoryMapLib/MemoryMapLib.c": '  // DDR Regions\n  {"Upper bank guard", 0x980000000ULL, 0x080000000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},\n',
             RAM: RAM_SOURCE,
             "Loader.efi": "MZ-test-loader",
         }
@@ -50,18 +51,23 @@ VOID PlatformBootManagerAfterConsole () {
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
 
-    def prepare(self, root):
+    def prepare(self, root, board=None):
+        env = dict(os.environ)
+        if board is None:
+            env.pop("B2L_BOARD", None)
+        else:
+            env["B2L_BOARD"] = board
         return subprocess.run([sys.executable, str(PREPARE), "--mu", str(root),
                                "--loader", str(root / "Loader.efi"), "--loader-guid", GUID],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
 
     def test_touch_enables_real_soc_transport_and_is_idempotent(self):
         with tempfile.TemporaryDirectory(prefix="b2l-touch-firmware-") as directory:
             root = Path(directory)
             self.fixture(root)
-            dxe = root / "Platforms/Samsung/beyond2ltePkg/Include/DXE.inc"
+            dxe = root / "Platforms/Samsung/beyond0ltePkg/Include/DXE.inc"
             dxe.parent.mkdir(parents=True, exist_ok=True)
-            dxe.write_text("  # INF beyond2ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf\n")
+            dxe.write_text("  # INF beyond0ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf\n")
             soc = root / "Silicon/Samsung/S5E9820Pkg/S5E9820Pkg.dsc.inc"
             soc.parent.mkdir(parents=True, exist_ok=True)
             soc.write_text("  # HsI2cLib|S5E9820Pkg/Library/HsI2cLib/HsI2cLib.inf\n")
@@ -74,7 +80,7 @@ VOID PlatformBootManagerAfterConsole () {
                 self.assertEqual(soc.read_text().splitlines(),
                     ["  HsI2cLib|S5E9820Pkg/Library/HsI2cLib/HsI2cLib.inf"])
                 self.assertEqual(dxe.read_text().splitlines(),
-                    ["  INF beyond2ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf"])
+                    ["  INF beyond0ltePkg/Drivers/B2LTouchDxe/B2LTouchDxe.inf"])
 
     def test_deterministic_launch_and_idempotence(self):
         with tempfile.TemporaryDirectory(prefix="b2l-firmware-test-") as directory:
@@ -200,12 +206,30 @@ int main(void) {
             root = Path(directory)
             self.fixture(root)
             before = (root / MANAGER).read_text()
-            (root / "Platforms/Samsung/beyond2ltePkg/beyond2lte.dsc").write_text("[Components]\n[LibraryClasses]\n MemoryMapLib|beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.inf\n")
+            (root / "Platforms/Samsung/beyond0ltePkg/beyond0lte.dsc").write_text("[Components]\n[LibraryClasses]\n MemoryMapLib|beyond0ltePkg/Library/MemoryMapLib/MemoryMapLib.inf\n")
             result = self.prepare(root)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("PcdShellFile", result.stderr)
             self.assertEqual(before, (root / MANAGER).read_text())
 
+
+    def test_board_override_selects_platform_and_memory_profile(self):
+        for board in ("beyond1lte", "beyond2lte"):
+            with tempfile.TemporaryDirectory(prefix="b2l-board-test-") as directory:
+                root = Path(directory)
+                self.fixture(root, board)
+                result = self.prepare(root, board)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"B2L discontiguous RAM profile v1", (root / f"Platforms/Samsung/{board}Pkg/Library/MemoryMapLib/MemoryMapLib.c").read_text())
+                self.assertIn('"B2L DT el2_earlymem"', (root / f"Platforms/Samsung/{board}Pkg/Library/MemoryMapLib/MemoryMapLib.c").read_text())
+
+    def test_unknown_board_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="b2l-board-test-") as directory:
+            root = Path(directory)
+            self.fixture(root)
+            result = self.prepare(root, "beyond9lte")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unknown B2L_BOARD", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

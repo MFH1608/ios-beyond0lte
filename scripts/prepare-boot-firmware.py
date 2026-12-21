@@ -33,7 +33,9 @@ def xnu_memory_profile(source, board):
     if not any(x in source for x in expected):raise ValueError("unrecognized firmware memory profile")
     lines=[l for l in source.splitlines(True) if not any(x in l for x in expected)]
     source=''.join(lines)
-    evidence=Path(__file__).resolve().parents[1]/f"platform/s10/memory/{board}-8g-dt.json"
+    evidence=Path(__file__).resolve().parents[1]/b2l_board.memory_profile(board)
+    if not evidence.is_file():
+        raise ValueError(f"missing DT memory profile {evidence.name}; capture the live DTB for this RAM variant first")
     nodes=json.loads(evidence.read_text());entries=[]
     # Exact fixed reservations, except the existing separately named U-H row.
     for name,p in nodes.items():
@@ -105,7 +107,7 @@ def main():
     root = a.mu.resolve()
     guid = uuid.UUID(a.loader_guid)
     # Protect the user's named reference checkout from accidental build edits.
-    if root.name == "UEFI_beyond2lte" or not (root / "Mu_Basecore").is_dir():
+    if root.name.startswith("UEFI_") or not (root / "Mu_Basecore").is_dir():
         p.error("--mu must be a disposable Mu-Silicium build tree, not the reference repository")
     board = b2l_board.board()
     package = b2l_board.platform_package(board)

@@ -17,7 +17,7 @@ MESA=0; LIBS=1; KERNEL=1; MACOS=()
 for a in "$@"; do case $a in --mesa) MESA=1 ;; --no-libs) LIBS=0 ;; --no-kernel) KERNEL=0 ;;
 	--macos-kernel=*) MACOS+=(--kernel-macos "${a#--macos-kernel=}") ;;
 	--default-os=*) MACOS+=(--default-os "${a#--default-os=}") ;; esac; done   # B1L-0386/0395: second payload, default OS (ios|macos)
-S=$HOME/Developer/s10-port
+S="${S10_PORT:-$HOME/Developer/s10-port}"
 R=$(cd "$(dirname "$0")/../.." && pwd)   # the repository this script is in
 P=$S/progress
 mkdir -p "$P"
@@ -49,6 +49,8 @@ run_stage() {   # name log command...
 }
 
 cd "$R"
+export B2L_BOARD="${B2L_BOARD:-$(python3 scripts/b2l_board.py board)}"
+PKG="$(python3 scripts/b2l_board.py package)"
 if [ $MESA = 1 ]; then run_stage mesa "$R/out/build-mesa-$N.log" bash scripts/build-mesa.sh; fi
 if [ $LIBS = 1 ]; then run_stage libs "$R/out/build-$N-userspace.log" env V=$SET bash scripts/build-metal-scion.sh; fi
 cp kernel/overlay/bsd/kern/b2l_userspace_seed.h kernel/overlay/bsd/kern/b2l_exec_graphics_diag.h xnu/bsd/kern/
@@ -59,19 +61,19 @@ touch xnu/iokit/Kernel/arm/B2LPlatformExpert.cpp
 	BUILD_JOBS=4 BUILD_MEMORY_BYTES=12884901888 BUILD_DIR=$R/out/xnu-b2l-ref \
 	bash scripts/build-kernel.sh CWARNFLAGS=-w CXXWARNFLAGS=-w
 K=$R/out/xnu-b2l-ref/obj/DEVELOPMENT_ARM64_B2L/mach.development.b2l
-W=$S/mu-work-b1l-touch; E=$HOME/Developer/tools/mamba/envs/s10/bin
+W="${MU_WORK:-$S/mu-work-b1l-touch}"; E="${PY_ENV:-$HOME/Developer/tools/mamba/envs/s10}/bin"
 if [ "$(strings -a "$K" | grep -c "$SET")" = 0 ]; then   # not grep -q: with pipefail its early exit fails the pipe
 	set_stage package failed "the kernel does not name $SET"; echo "B1L-$N: the kernel does not name $SET"; exit 1
 fi
 run_stage package "$R/out/package-$N.log" python3 scripts/package-boot.py --mu $W \
-	--firmware $W/Build/beyond1ltePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd --kernel "$K" ${MACOS[@]+"${MACOS[@]}"} \
+	--firmware $W/Build/$PKG/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd --kernel "$K" ${MACOS[@]+"${MACOS[@]}"} \
 	--loader $W/Build/B2LXnu/RELEASE_CLANGPDB/AARCH64/XnuLoader.efi --output-dir out/b1l-metal-$N \
 	--max-image-bytes 57671680 --boot-partition-bytes 57671680 --clang $E/clang --objcopy $E/llvm-objcopy
 H=$(shasum -a 256 out/b1l-metal-$N/boot.img | cut -c1-64)
 echo "boot image $H"
-run_stage system "$S/flash-$N-system.log" env GL_BUILD=$S/build-metal bash $S/b1l-tools/system-add-fast.sh "$SET"
+run_stage system "$S/flash-$N-system.log" env GL_BUILD=$S/build-metal bash "$R/tools/host/system-add-fast.sh" "$SET"
 grep -E 'blocks changed|differing|SYSTEM-OK' "$S/flash-$N-system.log"
-run_stage boot "$S/flash-$N-boot.log" bash $S/b1l-tools/flash-boot.sh "$R/out/b1l-metal-$N/boot.img" "$H"
+run_stage boot "$S/flash-$N-boot.log" bash "$R/tools/host/flash-boot.sh" "$R/out/b1l-metal-$N/boot.img" "$H"
 tail -2 "$S/flash-$N-boot.log"
 grep -q BOOT-OK "$S/flash-$N-boot.log" || { set_stage boot failed "no BOOT-OK"; exit 1; }
 echo "B1L-$N: all stages done"

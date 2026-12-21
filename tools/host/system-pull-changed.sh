@@ -3,10 +3,13 @@
 # 4 MiB blocks the phone changed since the last write (as system-add-fast.sh does before a flash). Nothing is written to
 # the phone. Used to read back files the phone wrote on SYSTEM (B1L-0086: /b2l-dump, the Metal driver's shader dumps).
 set -euo pipefail
-T=$HOME/Developer/s10-port/b1l-tools
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+S10_PORT="${S10_PORT:-$HOME/Developer/s10-port}"
+REPO="${B2L_ROOT:-$(cd "$HERE/../.." && pwd)}"
+T="${B1L_TOOLS:-$HERE}"
 A="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
-L=$HOME/Developer/s10-port/beyond2lte-ios/out/live
-DEV=/dev/block/sda25; BYTES=7340032000
+L="${B2L_LIVE_DIR:-$REPO/out/live}"
+DEV="${B2L_SYSTEM_BLOCK:-/dev/block/sda25}"; BYTES="${B2L_SYSTEM_BYTES:-5976883200}"
 [ "$($A get-state </dev/null)" = recovery ]
 cd "$L"
 [ -f b1l-system-live.img ] && [ -f b1l-system-live.blockhashes ] || { echo "no live copy to bring up to date" >&2; exit 1; }

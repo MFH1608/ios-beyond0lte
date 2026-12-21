@@ -1,57 +1,115 @@
-# Facts measured on the S10 (2026-11-03, TWRP root over adb)
+# Facts measured on the Galaxy S10e SM-G970F (beyond0lte)
 
-Raw data, outside the repository: `~/Developer/s10-port/device-s10/dump/` (live DTB, iomem, partitions)
-and backups `~/Developer/s10-port/device-s10/backup-20261103/` (these contain the IMEI: copy them off the Mac, never into git).
+Live recovery dump taken 2026-12-20 from the owner's 6 GiB SM-G970F. The raw dump
+(DTB, props, cmdline, partition map) is phone-specific and stays outside the
+repository; only the filtered memory profile
+`platform/s10/memory/beyond0lte-6g-dt.json` is committed. Serial numbers, IMEI and
+`androidboot.em.did` are never copied into the repo.
 
 ## Identity
 
 | Element | Value |
 | --- | --- |
-| `ro.boot.em.model` | `SM-G973F` |
-| `ro.product.device` (TWRP) | `beyond1lte` |
-| Bootloader | `G973FXXUHHXJ1` |
-| Recovery | TWRP 3.7.1_12 Artisan v2, ExtremeKernel 4.14.356 kernel |
-| Live DTB `model` | `Samsung BEYOND1LTE EUR OPEN 26 board based on EXYNOS9820` (same revision 26 as the S10+ reference) |
-| RAM | ~7.1 GB visible (`MemTotal` 7 421 288 kB), 8 cores |
+| `ro.boot.em.model` | `SM-G970F` |
+| `ro.product.device` | `beyond0lte` |
+| `ro.product.model` | `Galaxy S10e` |
+| Bootloader | `G970FXXUHHXJ1` |
+| Recovery | Android 12 Omni-based recovery, root ADB |
+| Live DTB `model` | `Samsung BEYOND0LTE EUR OPEN 25 board based on EXYNOS9820` |
+| RAM | 6 GiB SKU (`dram_info=01,07,00,6G`, `sec_debug.lpddr4_size=6`, `MemTotal` 5,548,572 kB) |
+| Display | 1080 × 2280, framebuffer `s3cfb.bootloaderfb=0xCA000000`, `lcdtype=18` |
+| USB | `dwc3@10c00000` (`10c00000.dwc3`) |
 
-`OEM LOCK`, `KG STATE`, `RMM STATE`: not readable from TWRP. To be read in Download mode (phase 0).
+`OEM LOCK`, `KG STATE`, `RMM STATE`: not readable from recovery; check in Download mode.
 
-## Partitions (UFS `sda`)
+## Partitions (UFS `sda` / `sdd`)
 
 | Name | Block | Bytes |
+| --- | --- | ---: |
+| boot | sda14 | 57,671,680 |
+| recovery | sda15 | 67,633,152 |
+| dtb / dtbo | sda12 / sda13 | 8,388,608 each |
+| system | sda25 | 5,976,883,200 |
+| userdata | sda31 | 119,126,622,208 |
+| efs / sec_efs / cpefs | sda3 / sda7 / sdd1 | 20,971,520 / 20,971,520 / 6,291,456 |
+| vbmeta | sda23 | 65,536 |
+| radio | sda16 | 52,428,800 |
+| keystorage / steady / persistent | sda6 / sda9 / sda18 | 524,288 / 4,194,304 / 524,288 |
+| misc / param / up_param | sda19 / sda4 / sda5 | 1,048,576 / 8,388,608 / 8,388,608 |
+| uh / uhcfg | sda10 / sda11 | 2,097,152 / 4,194,304 |
+| bota0 / bota1 / bota2 / bota3 | sda1 / sda2 / sda8 / sda24 | 4,718,592 / 7,864,320 / 8,388,608 / 1,507,328 |
+
+Only BOOT (`sda14`), SYSTEM (`sda25`) and USERDATA (`sda31`) may be written. The full
+read-only inventory is in `tools/flash-kit/docs/partition-map.md`.
+
+## Memory device tree (6 GiB)
+
+Live `/memory*` nodes:
+
+- `0x80000000..0xBAB00000` (low bank)
+- `0xC0000000..0xE0000000`
+- `0xE1900000..0x100000000`
+- `0x880000000..0x900000000` (upper bank 1)
+- `0x900000000..0x980000000` (upper bank 2)
+
+Absent DDR gaps kept reserved by the firmware profile: `0xBAB00000 + 0x5500000` and
+`0xE0000000 + 0x1900000`. Differences against the 8 GiB S10/S10+ DTB evidence:
+
+- no `/memory@980000000` node (6 GiB SKU);
+- `camera` reservation `0x99000000 + 0xE400000`;
+- `el2_earlymem` `0x97E000000 + 0x2000000`;
+- extra `mm_debug` `0x91200000 + 0x1000`.
+
+The 6 GiB profile is committed as `platform/s10/memory/beyond0lte-6g-dt.json` and is
+regenerated from a live DTB with `scripts/extract-memory-profile.py`. An 8 GiB S10e
+variant must be extracted from its own live DTB; no 8 GiB void-memory profile is
+fabricated here.
+
+## Display and touch evidence (live DTB)
+
+Panel node `s6e3fa7_beyond0`:
+
+- resolution `<0x438 0x8e8>` = 1080 × 2280, `timing,v-porch=<0xf 3 1>` → vtotal 2304;
+- `dsc_en=0`, `mres_en=1`, DDI phandle `0x31f`;
+- panel names `s6e3fa7_beyond0_a3_s0_default`, `..._utype`, `..._preliminary`;
+- brightness profile in `platform/s10/kernel/b2l_board_config.h`: normal AOR
+  `0x0014..0x08D4`, medium index value `0x04B2` (LineageOS `s6e3fa7_beyond0_a3_s0`
+  facts, GPL-2.0 reference only).
+
+Touch node `/hsi2c@104B0000/touchscreen@48`:
+
+- compatible `sec,sec_ts`, reg `0x48`, `sec,irq_gpio=<0x135 0 0>`;
+- pinctrl phandles `0x31c` / `0x31d` under `pinctrl@15850000`;
+- `sec,max_coords=<0x1000 0x1000>`, `sec,afe_base=<0x205>`;
+- `sec,project_name="BEYOND0","G970"`;
+- `sec,firmware_name="tsp_sec/y761_beyond0_phole.bin"`;
+- regulators `tsp_io` / `tsp_avdd` with `regulator_boot_on`, `sync-reportrate-120="Y"`.
+
+## Comparison with the S10 / S10+ reference
+
+| Point | beyond0lte (S10e) | beyond1lte / beyond2lte |
 | --- | --- | --- |
-| boot | sda14 | 57 671 680 (55 MiB, identical to the S10+) |
-| recovery | sda15 | 67 633 152 |
-| dtb / dtbo | sda12 / sda13 | 8 MiB each |
-| system | sda25 | 7 340 032 000 |
-| userdata | sda34 | 499 641 200 640 (~465 GiB) |
-| efs / sec_efs / cpefs | sda3 / sda7 / sdd1 | 20 / 20 / 6 MiB |
+| Model | SM-G970F | SM-G973F / SM-G975F |
+| Display | 1080 × 2280, s6e3fa7, vtotal 2304 | 1440 × 3040, s6e3ha9, vtotal 3064 |
+| Touch | sec_ts Y761 (`y761_beyond0_phole.bin`) | sec_ts Y771 / Y771 variants |
+| RAM default | 6 GiB | 8 GiB |
+| userdata | sda31, 119,126,622,208 B | sda34 (S10) / sda31 (S10+) |
+| system | sda25, 5,976,883,200 B | sda25, 7,340,032,000 B (S10) |
 
-## Backups (read-only, SHA-256 identical phone ↔ Mac)
+The UEFI memory map derives from the corrected S10+ overlay with the display
+reservation at `0xCA000000` and the S10e framebuffer geometry (1080 × 2280). The
+kernel shares CPU/GIC/UFS/WiFi/USB/memory code and selects the board identity and
+panel profile at build time (`platform/s10/kernel/b2l_board_config.h`).
 
-efs, sec_efs, cpefs, boot, recovery, dtb, dtbo, vbmeta, uh, uhcfg, param, up_param,
-keystorage, steady, persistent, misc. Hash list: `SHA256SUMS.txt` in the backup folder.
-Restoration via Odin: not yet tested (the phase 0 criterion is still open).
+## Unknowns / not yet device-verified on SM-G970F
 
-## Comparison with the S10+ reference (`beyond2lte-ios`)
-
-| Point | Result | Consequence |
-| --- | --- | --- |
-| Reserved memory | 30 properties compared, 0 differences with `beyond2lte-8g-dt.json` | None |
-| RAM banks | `0x80000000-0xBAB00000`, `0xC0000000-0xE0000000`, `0xE1900000-0x100000000`, `0x880000000-0xA00000000` | The S10+ allowlist (7 044 MiB) fits entirely inside: `b2l_ram_ranges.h` is valid |
-| Touch | `/hsi2c@104B0000/touchscreen@48`, sec_ts Y771 | Addresses in `B2LInput.cpp` are correct |
-| Keys | GPIOs identical to the S10+ (only the pinctrl phandles change) | None |
-| Screen | s6e3ha9, DDI `0x37 0x4d` (S10+: `0x38 0x4e`) | The framebuffer comes from the UEFI GOP: nothing in the kernel |
-| Touch firmware | `y771_beyond1_phole.bin` (S10+: `beyond2`) | The driver does not load any firmware |
-
-## What really has to change for `beyond1lte`
-
-1. **UEFI**: start from the `beyond2ltePkg` overlay (corrected memory map, UFS, touch DXE), renamed
-   `beyond1ltePkg`, with the S10's DTB. The original `beyond1ltePkg` has the DXE Heap on the screen area.
-2. **DTB of boot.img**: the equivalent of `Resources/DTBs/beyond2lte.dtb` (base + rev 26 overlay + `model`).
-   The live DTB (`dump/live.dtb`) is already merged by the bootloader `[VERIFY]`: check that S-Boot accepts it.
-3. **Identity and guards**:
-   - `package-boot.py`: `--board beyond2lte`, `model SM-G975F`, DTB path.
-   - `pull-b2l-log.py`: requires `ro.product.device == beyond2lte`, to be replaced by `ro.boot.em.model == SM-G973F`.
-   - `DeviceTree.c`: `compatible`, `board-config` and `samsung,beyond2lte-display` (cosmetic on the iOS side `[VERIFY]`).
-4. **XNU kernel**: no hardware address to change according to these measurements.
+- No XNU/UEFI image built from this scaffold has been booted on the S10e yet
+  (this tree is a build-host scaffold; no macOS/Xcode/KDK here).
+- Panel brightness AOR table for s6e3fa7 is derived from the documented range and
+  log mapping; on-device tuning may adjust nits endpoints.
+- Touch firmware `y761_beyond0_phole.bin` is referenced by the live DT but is not
+  loaded by the kernel or the UEFI touch DXE in this scaffold.
+- The live DTB is not committed: install it locally with
+  `scripts/install-live-dtb.py` before building the firmware.
+- Raw by-name access to every read-only partition was not re-probed in the live
+  dump beyond the verified partition map.

@@ -30,7 +30,7 @@ int main() {
     assert(b2l_dsi_allowed(ok1, 3) && b2l_dsi_allowed(ok2, 3) && b2l_dsi_allowed(ok3, 2));
     for (auto &b : bad) assert(!b2l_dsi_allowed(b, 3));
     assert(!b2l_dsi_allowed(ok3, 3) && !b2l_dsi_allowed(ok2, 4));
-    for (unsigned v = 0; v < 0x10000; v++) { uint8_t c[3] = { 0xB1, (uint8_t)(v >> 8), (uint8_t)v }; assert(b2l_dsi_allowed(c, 3) == (v >= 0x14 && v <= 0xBC9)); }
+    for (unsigned v = 0; v < 0x10000; v++) { uint8_t c[3] = { 0xB1, (uint8_t)(v >> 8), (uint8_t)v }; assert(b2l_dsi_allowed(c, 3) == (v >= B2L_AOR_MIN && v <= B2L_AOR_MAX)); }
     assert(b2l_dsi_cmd(ok2, 3));
     assert(regs[B2L_DSIM_PAYLOAD / 4] == 0x0106B1 && regs[B2L_DSIM_PKTHDR / 4] == 0x0339);
     regs[B2L_DSIM_PAYLOAD / 4] = 0xdead;
@@ -42,11 +42,13 @@ int main() {
     uint32_t prev = 0xffff;
     for (uint64_t n = 0; n <= (2200ull << 16); n += 331) {
         uint32_t a = b2l_aor_for((uint32_t)n);
-        assert(a >= 0x14 && a <= 0xBC9 && a <= prev);   // inside the normal table, floor kept, monotonic
+        assert(a >= B2L_AOR_MIN && a <= B2L_AOR_MAX && a <= prev);   // inside the normal table, floor kept, monotonic
         prev = a;
     }
-    assert(b2l_aor_for(0) == 0xBC9 && b2l_aor_for(1u << 16) == 0xBC9 && b2l_aor_for(1060u << 16) == 0x14 && b2l_aor_for(2175u << 16) == 0x14);
-    { uint32_t m = 3064 - b2l_aor_for(33u << 16); assert(m > 360 && m < 400); }   // ~sqrt(1060) nits -> ~sqrt(47*3044) = 378 lines
+    assert(b2l_aor_for(0) == b2l_bl_aor[0] && b2l_aor_for(1u << 16) == b2l_bl_aor[0] && b2l_aor_for(1060u << 16) == b2l_bl_aor[63] && b2l_aor_for(2175u << 16) == b2l_bl_aor[63]);
+    assert(b2l_bl_aor[0] >= B2L_AOR_MAX - 4 && b2l_bl_aor[0] <= B2L_AOR_MAX);
+    assert(b2l_bl_aor[63] >= B2L_AOR_MIN && b2l_bl_aor[63] <= B2L_AOR_MIN + 4);
+    { uint32_t m = B2L_PANEL_VTOTAL - b2l_aor_for(33u << 16); assert(m > 300 && m < 400); }   // ~sqrt(1060) nits -> ~sqrt(47*(vtotal-20)) lines
     // the NVRAM value counts only until a live brightness-nits comes
     b2l_bl_req_lock = IOLockAlloc();
     b2l_panel_request(155u << 16, true); assert(b2l_bl_req == (155u << 16) && b2l_bl_req_seq == 1);

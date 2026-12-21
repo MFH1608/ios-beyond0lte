@@ -10,6 +10,7 @@
 #include <IOKit/IOKitKeys.h>
 #include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
+#include "b2l_board_config.h"
 
 class B2LPlatformExpert : public IODTPlatformExpert {
 	OSDeclareDefaultStructors(B2LPlatformExpert);
@@ -77,7 +78,7 @@ B2LPlatformExpert::start(IOService *provider)
         IOLog("B2L: synthetic IOPlatformUUID published: %s\n",u?"yes":"no");
     }
     /* B1L-0274: hw.model/hw.target (getModelName = first "compatible" of the root) is what MobileGestalt's
-     * HWModelStr and MGGetProductType come from; "samsung,beyond2lte" gave product type 0xffffffff, so
+     * HWModelStr and MGGetProductType come from; the Samsung compatible string gave product type 0xffffffff, so
      * audiomxd ("ProductID is not defined in GetProductType()": no routing database, no sound) and
      * bluetoothd knew no platform. As a real D94 (and ios-pipa's D22AP root): "D94AP", "iPhone17,2"
      * first, the Samsung string kept after them for the B2L drivers. MobileGestalt's cache is renewed
@@ -96,7 +97,7 @@ B2LPlatformExpert::start(IOService *provider)
             OSData *t=OSData::withBytes("D94AP",6);if(t){provider->setProperty("target-sub-type",t);t->release();}
         }
         char m[32]="";getModelName(m,sizeof(m));
-        IOLog("B2L: root compatible %s; hw.model %s\n",on?(done?"now D94AP, iPhone17,2, samsung,beyond2lte":"left"):"left (b2l_hw_model=0)",m);
+        IOLog("B2L: root compatible %s; hw.model %s\n",on?(done?"now D94AP, iPhone17,2, " B2L_BOARD_DT_COMPAT:"left"):"left (b2l_hw_model=0)",m);
     }
     /* B1L-0273 (audio): iOS 26's VirtualAudio knows the phone by IODeviceTree:/product/audio acoustic-id
      * (iPhone17,2 = 8017, DeviceTree.d94ap of 23G90); without it: "Product with Acoustic ID '0' is not handled",

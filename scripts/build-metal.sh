@@ -6,7 +6,7 @@ set -euo pipefail
 V=${V:-b2l-metal-v1}
 BUNDLE=${BUNDLE:-B2LMetalV2}
 R=$(cd "$(dirname "$0")/.." && pwd)
-O=~/Developer/s10-port/build-metal/$V
+O="${BUILD_METAL:-$HOME/Developer/s10-port/build-metal}/$V"
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 CC="xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -isysroot $SDK -O2 -Wall -Wno-deprecated-declarations"
 rm -rf "$O"; mkdir -p "$O"

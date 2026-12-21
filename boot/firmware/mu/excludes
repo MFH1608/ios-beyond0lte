@@ -3,4 +3,5 @@ Build/
 Conf/
 B2LXnuPkg/                       # scripts/build-efi.sh copies boot/xnuloader/, kernel/cache and platform/s10/{smp,memory} here
 Platforms/Samsung/beyond1ltePkg/B2LXnuEmbedded/XnuLoader.efi   # the built loader the FD embeds
+Platforms/Samsung/beyond0ltePkg/B2LXnuEmbedded/XnuLoader.efi
 Silicon/Silicium/SiliciumPkg/Include/Resources/hakios-originals/   # copies of Silicium's own pictures

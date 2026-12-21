@@ -1,4 +1,5 @@
-# Standalone XNU loader applications for the existing beyond2lte UEFI.
+# Standalone XNU loader applications for the board's external Samsung UEFI
+# (default beyond0lte / Galaxy S10e; B2L_BOARD selects beyond1lte/beyond2lte).
 [Defines]
   PLATFORM_NAME                  = B2LXnu
   PLATFORM_GUID                  = E8783571-975C-40DA-847D-2B9AB2598171
@@ -8,8 +9,9 @@
   SUPPORTED_ARCHITECTURES         = AARCH64
   BUILD_TARGETS                  = DEBUG|RELEASE
   SKUID_IDENTIFIER               = DEFAULT
-  # Board display profile (boot/xnuloader/XnuLoader/BoardDisplay.h); the defaults keep
-  # the S10+ 1:1 panel at scale 3. scripts/build-efi.sh overrides them.
+  # Board display profile (boot/xnuloader/XnuLoader/BoardDisplay.h); the defaults present
+  # the selected panel 1:1 at scale 3 (S10e 360x760 pt, S10/S10+ 480x1013 pt).
+  # scripts/build-efi.sh can override them.
   DEFINE B2L_DISPLAY_SCALE       = 3
   DEFINE B2L_FB_LOGICAL_W        = 0
   DEFINE B2L_FB_LOGICAL_H        = 0

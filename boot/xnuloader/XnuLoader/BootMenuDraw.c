@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause
- * Boot menu screen. Laid out for the S10 portrait panel (1440 x 3040); every pixel write is clipped, so another
- * size only crops. shortcut: the layout does not scale down below ~1300 px wide, add a scale step if another
- * board needs it.
+ * Boot menu screen. Portrait layout for the Exynos 9820 family: the S10e
+ * (1080 x 2280) uses the compact vertical spacing, the S10/S10+ (1440 x 3040)
+ * the roomy one. Every pixel write is clipped, so an unexpected size stays in
+ * bounds; below ~900 px wide the cards clip horizontally.
  * Font: Spleen 32x64 and 16x32 by Frederic Cambus, BSD-2-Clause (notice in FontSpleen*.h).
  */
 #include "BootMenuDraw.h"
+#include "BoardIdentity.h"
 #include "BootMenu.h"
 #include "FontSpleen16x32.h"
 #include "FontSpleen32x64.h"
@@ -135,43 +137,46 @@ static void note_lines(const struct canvas *c, int x, int y, unsigned cols, cons
 void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t height, const struct b2l_menu_view *v)
 {
     const struct canvas c = { pixels, stride, width, height };
-    const int margin = 96, cw = (int)width - 2 * margin, ch = 208, gap = 36, H = (int)height;
+    const int H = (int)height, compact = H < 2700;
+    const int margin = compact ? 72 : 96, cw = (int)width - 2 * margin;
+    const int ch = compact ? 168 : 208, gap = compact ? 18 : 36;
+    const int card_text = compact ? 24 : 36, footer_gap = compact ? 12 : 24;
     char line[64];
 
     for (uint32_t y = 0; y < height; y++)
         for (uint32_t x = 0; x < width; x++) pixels[y * stride + x] = BG;
 
-    int y = H * 7 / 100;
+    int y = H * (compact ? 5 : 7) / 100;
     icon(&c, ((int)width - (int)ICON_IOS26_BIG_SIZE) / 2, y, icon_ios26_big, ICON_IOS26_BIG_SIZE);
-    y += (int)ICON_IOS26_BIG_SIZE + 48;
+    y += (int)ICON_IOS26_BIG_SIZE + (compact ? 24 : 48);
     centered(&c, &big, 2, y, "iOS 26", TEXT);
-    y += (int)big.h * 2 + 24;
-    centered(&c, &big, 1, y, "Galaxy S10 - XNU loader", DIM);
+    y += (int)big.h * 2 + (compact ? 12 : 24);
+    centered(&c, &big, 1, y, B2L_BOARD_PRODUCT " - XNU loader", DIM);
 
-    y = H * 29 / 100;
+    y = H * (compact ? 26 : 29) / 100;
     for (unsigned i = 0; i < B2L_MENU_COUNT; i++, y += ch + gap) {
         int sel = i == v->selected;
         uint32_t fill = sel ? ACCENT : CARD;
-        round_rect(&c, margin, y, cw, ch, 40, fill, BG);
+        round_rect(&c, margin, y, cw, ch, compact ? 32 : 40, fill, BG);
         /* B1L-0324: an icon at the left of each card, the text after it */
-        int ix = margin + 40, iy = y + (ch - 128) / 2, tx = ix + 128 + 40;
+        int ix = margin + (compact ? 32 : 40), iy = y + (ch - 128) / 2, tx = ix + 128 + (compact ? 32 : 40);
         if (i == B2L_MENU_BOOT) icon(&c, ix, iy, icon_ios26, ICON_IOS26_SIZE);
         else if (i == B2L_MENU_BOOT_MACOS) {}   /* no macOS icon yet: text only */
         else if (i == B2L_MENU_HOLD) pause_sign(&c, ix, iy, 128, fill);
         else if (i == B2L_MENU_RECOVERY) icon(&c, ix, iy, icon_settings, ICON_SETTINGS_SIZE);
         else icon(&c, ix, iy, icon_reboot, ICON_REBOOT_SIZE);
-        text(&c, &big, 1, tx, y + 36, labels[i], TEXT);
-        text(&c, &small, 1, tx, y + 36 + (int)big.h + 16, details[i], sel ? DIM_SEL : DIM);
+        text(&c, &big, 1, tx, y + card_text, labels[i], TEXT);
+        text(&c, &small, 1, tx, y + card_text + (int)big.h + (compact ? 8 : 16), details[i], sel ? DIM_SEL : DIM);
         if (sel) text(&c, &big, 1, margin + cw - 64 - (int)big.w, y + (ch - (int)big.h) / 2, ">", TEXT);
     }
 
-    y += 60;
+    y += compact ? 32 : 60;
     if (v->status) {
         centered(&c, &big, 1, y, v->status, TEXT);
     } else if (v->seconds_left) {
         number(line, "Booting iOS in ", v->seconds_left, v->seconds_left == 1 ? " second" : " seconds");
         centered(&c, &big, 1, y, line, TEXT);
-        int bar_y = y + (int)big.h + 40, full = cw - 2 * 64;
+        int bar_y = y + (int)big.h + (compact ? 20 : 40), full = cw - 2 * 64;
         unsigned t = v->timeout_s ? v->timeout_s : 1;
         round_rect(&c, margin + 64, bar_y, full, 16, 8, TRACK, BG);
         int fill = (int)((uint64_t)full * (v->seconds_left > t ? t : v->seconds_left) / t);
@@ -180,12 +185,12 @@ void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t
         centered(&c, &big, 1, y, "Automatic boot is off", DIM);
     }
 
-    if (v->note) note_lines(&c, margin, H * 70 / 100, (unsigned)cw / big.w, v->note);
+    if (v->note) note_lines(&c, margin, compact ? y + 110 : H * 70 / 100, (unsigned)cw / big.w, v->note);
 
     static const char *const keys[3][2] = { { "Volume +/-", "move" }, { "Power", "select" }, { "Bixby", "stop the timer" } };
-    int kx = margin + 64;
-    y = H - 120 - 3 * ((int)big.h + 24);
-    for (unsigned i = 0; i < 3; i++, y += (int)big.h + 24) {
+    int kx = margin + (compact ? 32 : 64);
+    y = H - (compact ? 80 : 120) - 3 * ((int)big.h + footer_gap);
+    for (unsigned i = 0; i < 3; i++, y += (int)big.h + footer_gap) {
         text(&c, &big, 1, kx, y, keys[i][0], TEXT);
         text(&c, &big, 1, kx + 14 * (int)big.w, y, keys[i][1], DIM);
     }

@@ -4,9 +4,10 @@
 set -euo pipefail
 expect=$1 psize=$2
 adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
+model="${B2L_MODEL:-SM-G970F}"
 bs=$((4 * 1024 * 1024)); n=$((psize / bs)); per=$(( (n + 7) / 8 ))
 [[ "$($adb get-state </dev/null)" == recovery ]] || { echo "not in TWRP" >&2; exit 1; }
-[[ "$($adb shell getprop ro.boot.em.model </dev/null | tr -d '\r')" == SM-G973F ]] || { echo "wrong model" >&2; exit 1; }
+[[ "$($adb shell getprop ro.boot.em.model </dev/null | tr -d '\r')" == "$model" ]] || { echo "wrong model" >&2; exit 1; }
 dsize=$($adb shell blockdev --getsize64 $expect </dev/null | tr -d '\r')
 # HASH_PREFIX=1 (pull-delta.sh, read-only): hash only the first BYTES of a larger partition
 [[ "$dsize" == "$psize" ]] || { [[ "${HASH_PREFIX:-0}" == 1 && "$dsize" -gt "$psize" ]]; } || { echo "size mismatch" >&2; exit 1; }

@@ -8,7 +8,7 @@
 set -euo pipefail
 V=${V:-b2l-gl-v14}
 R=$(cd "$(dirname "$0")/.." && pwd)
-O=${GL_BUILD:-$HOME/Developer/s10-port/build-gl}
+O=${GL_BUILD:-${S10_PORT:-$HOME/Developer/s10-port}/build-gl}
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 mkdir -p "$O/$V"
 # eagl.c first: its constructor (the bridge) must run before b2l_eagl_app.m's, which wraps what the bridge put in

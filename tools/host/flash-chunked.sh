@@ -3,18 +3,19 @@
 # Resumable: a chunk whose on-device bytes already match is skipped.
 #
 #   flash-chunked.sh IMAGE BY-NAME EXPECTED_BLOCK EXPECTED_PARTITION_BYTES
-#   e.g. flash-chunked.sh ios26-userdata.hfs.img userdata /dev/block/sda34 499641200640
+#   e.g. flash-chunked.sh ios26-userdata.hfs.img userdata /dev/block/sda31 119126622208
 set -euo pipefail
 image=$1 name=$2 block=$3 partition_bytes=$4
 adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
+model="${B2L_MODEL:-SM-G970F}"
 chunk=$((512 * 1024 * 1024)); bs=$((4 * 1024 * 1024)); per=$((chunk / bs))
-size=$(stat -f %z "$image")
+size=$(stat -f %z "$image" 2>/dev/null || stat -c %s "$image")
 (( size % bs == 0 )) || { echo "image is not 4 MiB aligned" >&2; exit 1; }
 (( size <= partition_bytes )) || { echo "image larger than partition" >&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/b1l-flash.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 
 guard() {
-  $adb shell "[ \"\$(id -u)\" = 0 ] && [ \"\$(getprop ro.boot.em.model)\" = SM-G973F ] &&
+  $adb shell "[ \"\$(id -u)\" = 0 ] && [ \"\$(getprop ro.boot.em.model)\" = $model ] &&
     [ \"\$(readlink -f /dev/block/by-name/$name)\" = $block ] &&
     [ \"\$(blockdev --getsize64 $block)\" = $partition_bytes ] &&
     ! grep -q '^$block ' /proc/mounts && echo GUARD_OK" | grep -q GUARD_OK ||
@@ -27,7 +28,7 @@ for ((i = 0; i < count; i++)); do
   blocks=$per
   (( (i + 1) * chunk > size )) && blocks=$(( (size - i * chunk) / bs ))
   dd if="$image" of="$tmp/c" bs=$bs skip=$((i * per)) count=$blocks 2>/dev/null
-  want=$(shasum -a 256 "$tmp/c" | cut -d' ' -f1)
+  if command -v shasum >/dev/null 2>&1; then want=$(shasum -a 256 "$tmp/c" | cut -d' ' -f1); else want=$(sha256sum "$tmp/c" | cut -d' ' -f1); fi
   have=$($adb shell "dd if=$block bs=$bs skip=$((i * per)) count=$blocks 2>/dev/null | sha256sum" | cut -d' ' -f1)
   if [[ "$have" == "$want" ]]; then echo "chunk $((i+1))/$count already written"; continue; fi
   guard

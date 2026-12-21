@@ -9,13 +9,16 @@
 set -euo pipefail
 V=$1
 R=$(cd "$(dirname "$0")/.." && pwd)
-T=$HOME/Developer/s10-port/b1l-tools
+S10_PORT="${S10_PORT:-$HOME/Developer/s10-port}"
+T="${B1L_TOOLS:-$R/tools/host}"
 A="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
-L=$R/out/live
-O=${SET_BUILD:-$HOME/Developer/s10-port/build-metal}/$V
-DEV=/dev/block/sda25; BYTES=7340032000; BS=4194304
+L="${B2L_LIVE_DIR:-$R/out/live}"
+O=${SET_BUILD:-$S10_PORT/build-metal}/$V
+DEV="${B2L_SYSTEM_BLOCK:-/dev/block/sda25}"; BYTES="${B2L_SYSTEM_BYTES:-5976883200}"; BS=4194304
+MODEL="${B2L_MODEL:-SM-G970F}"
 [ -d "$O" ]
 [ "$($A get-state </dev/null)" = recovery ]
+[ "$($A shell getprop ro.boot.em.model </dev/null | tr -d '\r')" = "$MODEL" ]
 mkdir -p "$L"; cd "$L"
 start=$(date +%s)
 hash_image() { python3 -I -c 'import hashlib,sys

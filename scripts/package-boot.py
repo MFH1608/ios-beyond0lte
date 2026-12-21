@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Package external beyond2lte UEFI + embedded XNU loader + a BOOT trailer.
+"""Package the board's external UEFI + embedded XNU loader + a BOOT trailer.
+
+The board comes from B2L_BOARD (scripts/b2l_board.py; default beyond0lte,
+SM-G970F). The matching Resources/DTBs/{board}.dtb must already be installed
+in the disposable Mu tree (scripts/install-live-dtb.py).
 
 No phone I/O or flashing is performed. The Android ramdisk is empty; XNU remains
 on disk until the firmware loader reads its bounded trailer through UFS.
@@ -261,7 +265,7 @@ def main():
         out.write(tail)
     layout = check_boot(image)
     manifest = {
-        "format": "beyond2lte-xnu-boot-v2", "device": board, "model": b2l_board.model(board),
+        "format": f"{board}-xnu-boot-v2", "device": board, "model": b2l_board.model(board),
         "status": "offline-built; not device-boot-verified", "layout": layout,
         "firmware_base": hex(FD_BASE), "firmware_bytes": FD_SIZE,
         "confirmed_target_boot_partition_bytes": a.boot_partition_bytes,

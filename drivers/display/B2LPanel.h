@@ -1,17 +1,21 @@
 /* SPDX-License-Identifier: BSD-2-Clause
- * B1L-0371, brightness step 3: DCS commands to the S6E3HA9 panel through DSIM0 (0x19080000), left running by S-Boot
+ * B1L-0371, brightness step 3: DCS commands to the Samsung panel through DSIM0 (0x19080000), left running by S-Boot
  * in command mode. One path, under b2l_dsi_lock, on its own thread (never in the swap path), every wait bounded
  * (50 ms per packet, 100 ms per read) and slept, not spun.
  *
+ * Panel profile (S6E3FA7 on beyond0lte, S6E3HA9 on beyond1lte/beyond2lte) comes from b2l_board_config.h:
+ * vtotal, normal AOR range and the medium AOR table index.
+ *
  * Closed list: the only packets this file can send are reads (max return size 0x37, DCS read 0x06) and three DCS long
  * writes: level-2 key {F0 5A 5A}/{F0 A5 A5}, AOR {B1 hi lo} with hi:lo inside Samsung's normal (non-HBM) AOR table
- * 0x0014..0x0BC9, and gamma update {F7 03}. No 0x51, no HBM, no MTP/flash register. Anything else is refused before
- * the FIFO is touched, and the first anomaly turns the file off for good (b2l_dsi_dead).
+ * B2L_AOR_MIN..B2L_AOR_MAX, and gamma update {F7 03}. No 0x51, no HBM, no MTP/flash register. Anything else is refused
+ * before the FIFO is touched, and the first anomaly turns the file off for good (b2l_dsi_dead).
  *
  * Test (step 3): ~60 s after boot, read the AOR the bootloader left, write a medium one from the table, read it back,
  * wait 3 s, write the start value back. If the start value cannot be read, nothing is written.
  * Facts from LineageOS android_kernel_samsung_exynos9820 a412cfaf (GPL: facts only, no code copied): dpu20/cal_9820
- * regs-dsim.h and dsim_reg.c, dpu20/dsim_drv.c, panel/s6e3ha9 (beyond1 a3 s0 tables).
+ * regs-dsim.h and dsim_reg.c, dpu20/dsim_drv.c, panel/s6e3ha9 (beyond1 a3 s0) and panel/s6e3fa7
+ * (beyond0 a3 s0) tables.
  * B1L-0372 (step 4): the slider is linked, see b2l_panel_link; the 3 s test runs only with b2l_panel_test=1.
  * Kill switch: b2l_panel=0.
  */
@@ -20,6 +24,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include "b2l_board_config.h"
 
 #define B2L_DSIM_PA        0x19080000ULL
 #define B2L_DSIM_LINK0     0x08
@@ -32,9 +37,6 @@
 #define B2L_DSIM_PAYLOAD   0x5c
 #define B2L_DSIM_RXFIFO    0x60
 #define B2L_DSIM_FIFOCTRL  0x68   /* bit12 RX empty, bit11 PH full, bit10 PH empty, bit9 PL full, bit8 PL empty */
-#define B2L_AOR_MIN        0x0014u
-#define B2L_AOR_MAX        0x0BC9u   /* 2 nits: the darkest normal level, never 0 */
-#define B2L_AOR_MEDIUM     0x0601u   /* beyond1 a3 s0 AOR table, index 31 */
 
 static volatile uint8_t *b2l_dsi;
 static IOMemoryMap *b2l_dsi_map;
@@ -145,14 +147,15 @@ static bool b2l_panel_set_aor(uint32_t v, bool say = true)
     return ok;
 }
 
-/* B1L-0372, step 4: iOS's brightness (nits, 16.16) -> AOR. Emission time = vtotal 3064 - AOR lines (Samsung
- * beyond1 a3 s0 dimming: vtotal 3064).
+/* B1L-0372, step 4: iOS's brightness (nits, 16.16) -> AOR. Emission time = B2L_PANEL_VTOTAL - AOR lines
+ * (Samsung beyond0 a3 s0: vtotal 2304; beyond1 a3 s0: vtotal 3064).
  * B1L-0373: 0372 mapped 420 nits to the bootloader's AOR and never went brighter, so part of the slider did nothing.
  * Now the whole range iOS uses (BrightnessMilliNits 1..1060 nits) spans the whole normal AOR table, on a log scale:
- * 1 nit -> 0x0BC9 (darkest table level, the floor, never 0), 1060 nits -> 0x0014 (Samsung's top normal level, no
- * HBM). 64 points, nits_i = 1060^(i/63), lines_i = 47 * (3044/47)^(i/63), linear in between. Gamma untouched.
- * shortcut: the bootloader's gamma sets the top luminance; drive the gamma too if the top is too dim. */
-#define B2L_AOR_VTOTAL 3064u
+ * 1 nit -> B2L_AOR_MAX (darkest table level, the floor, never 0), 1060 nits -> B2L_AOR_MIN (Samsung's top normal
+ * level, no HBM). 64 points, nits_i = 1060^(i/63), lines_i = 47 * ((vtotal-20)/47)^(i/63), linear in between.
+ * Gamma untouched. shortcut: the bootloader's gamma sets the top luminance; drive the gamma too if the top is too
+ * dim. The beyond0 table is derived from the s6e3fa7_beyond0_a3_s0 normal AOR range (0x0014..0x08D4) with the same
+ * log mapping; on-device brightness tuning may still adjust the nits endpoints. */
 static const uint32_t b2l_bl_nits[64] = {
     65536u, 73198u, 81756u, 91315u, 101991u, 113916u, 127234u, 142110u,
     158725u, 177283u, 198010u, 221161u, 247018u, 275899u, 308156u, 344184u,
@@ -163,12 +166,21 @@ static const uint32_t b2l_bl_nits[64] = {
     13227412u, 14773915u, 16501231u, 18430498u, 20585328u, 22992093u, 25680250u, 28682696u,
     32036178u, 35781738u, 39965215u, 44637810u, 49856709u, 55685784u, 62196374u, 69468160u
 };
+#if defined(B2L_PANEL_S6E3FA7)
+static const uint16_t b2l_bl_aor[64] = {
+    2257, 2254, 2251, 2247, 2244, 2240, 2236, 2232, 2227, 2222, 2217, 2211, 2206, 2199, 2193, 2186,
+    2178, 2170, 2161, 2152, 2143, 2132, 2122, 2110, 2098, 2085, 2071, 2056, 2040, 2023, 2005, 1986,
+    1966, 1945, 1922, 1897, 1872, 1844, 1815, 1784, 1751, 1716, 1678, 1638, 1596, 1551, 1503, 1452,
+    1398, 1340, 1279, 1214, 1145, 1071, 993, 909, 820, 726, 626, 519, 406, 285, 157, 20
+};
+#else
 static const uint16_t b2l_bl_aor[64] = {
     3017, 3014, 3010, 3007, 3003, 2999, 2994, 2989, 2984, 2979, 2973, 2967, 2960, 2953, 2945, 2937,
     2928, 2919, 2909, 2899, 2887, 2875, 2862, 2849, 2834, 2818, 2801, 2783, 2764, 2743, 2722, 2698,
     2673, 2646, 2618, 2587, 2554, 2520, 2482, 2443, 2400, 2355, 2306, 2254, 2199, 2139, 2076, 2009,
     1936, 1859, 1777, 1689, 1594, 1494, 1386, 1272, 1149, 1018, 878, 728, 568, 398, 215, 20
 };
+#endif
 static IOLock *b2l_bl_req_lock;
 static uint32_t b2l_bl_req, b2l_bl_req_seq;   /* nits 16.16, bumped on every request */
 static bool b2l_bl_req_live;                    /* a brightness-nits came: the NVRAM value no longer counts */
@@ -271,7 +283,7 @@ static void b2l_panel_thread(void *, wait_result_t)
         b2l_diag_record("B2L PANEL: slider not linked (start value unknown): the panel keeps the bootloader's brightness\n");
         return;
     }
-    uint32_t medium = start == B2L_AOR_MEDIUM ? 0x0476u : B2L_AOR_MEDIUM;
+    uint32_t medium = start == B2L_AOR_MEDIUM ? B2L_AOR_MEDIUM - 0x100u : B2L_AOR_MEDIUM;
     bool ok = b2l_panel_set_aor(medium);
     IOLockUnlock(b2l_dsi_lock);
     if (ok) IOSleep(3000);

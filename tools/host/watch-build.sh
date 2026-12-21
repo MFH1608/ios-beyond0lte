@@ -2,8 +2,10 @@
 # watch-build.sh -- the newest build of b1l-build.sh, live (every 2 s): each stage with its state and time, and for the
 # running one what it is doing (Mesa's [n/m], the kernel's last compiled file, the SYSTEM flash's step, BOOT's guards
 # and read-back). Leave it open in a terminal: it follows the next build by itself.
-P=$HOME/Developer/s10-port/progress
-L=$HOME/Developer/s10-port/beyond2lte-ios/out/live/b1l-system-live.img
+S10_PORT="${S10_PORT:-$HOME/Developer/s10-port}"
+R=$(cd "$(dirname "$0")/../.." && pwd)
+P="$S10_PORT/progress"
+L="${B2L_LIVE_DIR:-$R/out/live}/b1l-system-live.img"
 fmt() { local s=$1; printf '%d:%02d' $((s / 60)) $((s % 60)); }
 names() {
 	case $1 in
@@ -16,7 +18,7 @@ detail() {   # stage log
 	[ -f "$log" ] || { echo ""; return; }
 	case $1 in
 	mesa)
-		local last=$(grep -o '^\[[0-9]*/[0-9]*\]' $HOME/Developer/s10-port/build-mesa/ninja.log 2>/dev/null | tail -1)
+		local last=$(grep -o '^\[[0-9]*/[0-9]*\]' $S10_PORT/build-mesa/ninja.log 2>/dev/null | tail -1)
 		echo "${last:-préparation}" ;;
 	libs) echo "$(grep -c 'unsign-branches' "$log") bibliothèque(s) patchée(s)" ;;
 	kernel)

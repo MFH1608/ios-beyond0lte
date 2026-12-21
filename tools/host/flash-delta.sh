@@ -7,14 +7,15 @@
 set -euo pipefail
 image=$1 name=$2 expect=$3 psize=$4
 adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
+model="${B2L_MODEL:-SM-G970F}"
 # adb shell reads stdin: every call below must not consume the caller's input.
 bs=$((4 * 1024 * 1024)); maxrun=64
-size=$(stat -f %z "$image")
+size=$(stat -f %z "$image" 2>/dev/null || stat -c %s "$image")
 (( size % bs == 0 )) || { echo "image size not a multiple of 4 MiB" >&2; exit 1; }
 n=$((size / bs))
 [[ "$($adb get-state)" == recovery ]] || { echo "not in TWRP" >&2; exit 1; }
 [[ "$($adb shell id -u | tr -d '\r')" == 0 ]] || { echo "no root" >&2; exit 1; }
-[[ "$($adb shell getprop ro.boot.em.model | tr -d '\r')" == SM-G973F ]] || { echo "wrong model" >&2; exit 1; }
+[[ "$($adb shell getprop ro.boot.em.model | tr -d '\r')" == "$model" ]] || { echo "wrong model" >&2; exit 1; }
 [[ "$($adb shell readlink -f /dev/block/by-name/$name | tr -d '\r')" == "$expect" ]] || { echo "by-name mismatch" >&2; exit 1; }
 [[ "$($adb shell blockdev --getsize64 $expect | tr -d '\r')" == "$psize" ]] || { echo "size mismatch" >&2; exit 1; }
 (( size <= psize )) || { echo "image larger than partition" >&2; exit 1; }
@@ -62,7 +63,7 @@ runs=$(wc -l < "$tmp/runs" | tr -d ' '); k=0
 while read -r s e <&3; do
   k=$((k + 1)); cnt=$((e - s + 1))
   dd if="$image" of="$tmp/r" bs=$bs skip=$s count=$cnt 2>/dev/null
-  want=$(shasum -a 256 "$tmp/r" | cut -d' ' -f1)
+  if command -v shasum >/dev/null 2>&1; then want=$(shasum -a 256 "$tmp/r" | cut -d' ' -f1); else want=$(sha256sum "$tmp/r" | cut -d' ' -f1); fi
   $adb push "$tmp/r" /tmp/b1l-run >/dev/null
   [[ "$($adb shell sha256sum /tmp/b1l-run | cut -c1-64)" == "$want" ]] || { echo "run $k corrupted in transfer" >&2; exit 1; }
   $adb shell "dd if=/tmp/b1l-run of=$expect bs=$bs seek=$s conv=notrunc,fsync 2>/dev/null && rm -f /tmp/b1l-run && sync"

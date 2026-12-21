@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Rebuild an external, disposable beyond2lte firmware tree with the XNU app.
+# Rebuild an external, disposable board firmware tree with the XNU app.
+# B2L_BOARD selects beyond0lte (default), beyond1lte or beyond2lte.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${WORKSPACE:?Set WORKSPACE to the disposable prepared Mu-Silicium tree}"
 "$repo_root/scripts/build-efi.sh"
 loader="$WORKSPACE/Build/B2LXnu/RELEASE_CLANGPDB/AARCH64/XnuLoader.efi"
-board="${B2L_BOARD:-beyond2lte}"
+board="$("${PYTHON_COMMAND:-python3}" "$repo_root/scripts/b2l_board.py" board)"
 export B2L_BOARD="$board"
 touch_options=()
 if [[ "${B2L_ENABLE_TOUCH:-0}" == 1 ]]; then touch_options+=(--enable-touch); fi

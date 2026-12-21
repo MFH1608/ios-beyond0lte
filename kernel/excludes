@@ -5,4 +5,5 @@ libkern/crypto/b2l_bearssl/      # scripts/stage-bearssl.py
 bsd/kern/b2l_userspace_payload.h # generated from the IPSW (scripts/build-userspace-bootstrap.py): Apple-derived
 bsd/kern/b2l-userspace-payload.json
 iokit/Kernel/arm/b2l_build_epoch.h   # written by each build
+iokit/Kernel/arm/b2l_build_board.h   # written by scripts/build-kernel.sh from B2L_BOARD
 bsd/kern/b2l_springboard_payload.h   # scripts/build-springboard-dylib.py (holds the private wallpaper)

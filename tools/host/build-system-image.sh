@@ -4,15 +4,15 @@
 # partition length. Layout rules: xnu bsd/dev/b2l_ufs_aux.c, uefi CacheEfi.c.
 # Local files only; touches no phone. No sudo needed.
 set -euo pipefail
-port="$HOME/Developer/s10-port"
-repo="$port/beyond2lte-ios"
-python="$HOME/Developer/tools/mamba/envs/s10/bin/python3"
+port="${S10_PORT:-$HOME/Developer/s10-port}"
+repo="${B2L_ROOT:-$port/beyond2lte-ios}"
+python="${PY_ENV:-$HOME/Developer/tools/mamba/envs/s10}/bin/python3"
 root_image="$repo/out/ipsw/ios26-userdata.hfs.img"
 out="$repo/out/system"
-partition_bytes=7340032000            # /dev/block/sda25, measured on the S10
+partition_bytes="${SYSTEM_BYTES:-5976883200}"  # /dev/block/sda25, measured on the SM-G970F
 log_bytes=$((16 * 1024 * 1024))       # B2L_SYSTEM_LOG_BYTES
 hfs_bytes=$((partition_bytes - log_bytes))
-cache_target=$((5520 * 1024 * 1024))  # about 5.52 GiB, as on the S10+
+cache_target=$((5520 * 1024 * 1024))  # about 5.52 GiB; bounded by SYSTEM size
 cache_bytes=$(( 8192 + (cache_target - 8192) / 24576 * 24576 ))
 image="$out/b1l-system.img"
 

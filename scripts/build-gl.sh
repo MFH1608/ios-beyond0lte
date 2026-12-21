@@ -7,9 +7,10 @@
 set -euo pipefail
 V=${V:-b2l-gl-v2}
 R=$(cd "$(dirname "$0")/.." && pwd)
-H=${HAKIOS:-$HOME/Developer/s10-port/ref-scion/hackios-xnu-kernel}/userland
+S10_PORT="${S10_PORT:-$HOME/Developer/s10-port}"
+H=${HAKIOS:-$S10_PORT/ref-scion/hackios-xnu-kernel}/userland
 M=${MESA_OUT:-$(cd "$(dirname "$0")/.." && pwd)/out/mesa/out}
-O=${GL_BUILD:-$HOME/Developer/s10-port/build-gl}
+O=${GL_BUILD:-$S10_PORT/build-gl}
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 mkdir -p "$O/src" "$O/$V"
 cp "$H/src/eagl.c" "$H/src/gl_osmesa.c" "$H/src/hakios.gl.h" "$H/src/eagl_slots.txt" "$O/src/"

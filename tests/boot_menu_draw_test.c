@@ -34,6 +34,19 @@ int main(int argc, char **argv)
             }
         fclose(f);
     }
+    /* S10e panel: compact layout must stay in bounds and draw the selected card. */
+    {
+        enum { W2 = 1080, H2 = 2280, STRIDE2 = 1088 };
+        uint32_t *p2 = calloc((size_t)STRIDE2 * H2 + 1, 4);
+        p2[(size_t)STRIDE2 * H2] = 0xdeadbeef;
+        b2l_menu_render(p2, STRIDE2, W2, H2, &v);
+        assert(p2[(size_t)STRIDE2 * H2] == 0xdeadbeef);
+        unsigned accent2 = 0;
+        for (size_t i = 0; i < (size_t)STRIDE2 * H2; i++) accent2 += p2[i] == 0x0a84ff;
+        assert(accent2 > 50000);
+        free(p2);
+    }
+    free(px);
     puts("boot_menu_draw_test: ok");
     return 0;
 }

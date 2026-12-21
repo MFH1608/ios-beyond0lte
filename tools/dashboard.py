@@ -15,9 +15,9 @@ import os, re, subprocess, sys, time
 from pathlib import Path
 
 R = Path(__file__).resolve().parents[1]
-ADB = Path.home() / 'Developer/android/platform-tools/adb'
+ADB = Path(os.environ.get('ADB', str(Path.home() / 'Developer/android/platform-tools/adb')))
 PORT = '/dev/cu.usbmodem01'
-SYSTEM_BYTES = 7340032000
+SYSTEM_BYTES = int(os.environ.get('B2L_SYSTEM_BYTES', '5976883200'))
 # (nom, motif du processus, dossier d'objets, extension) ; le dossier sert à l'avancement
 BUILDS = [
     ('noyau iOS', r'build-kernel\.sh', R / 'out/xnu-b2l-ref', '.o'),

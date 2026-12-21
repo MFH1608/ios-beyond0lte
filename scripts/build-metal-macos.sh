@@ -8,7 +8,7 @@
 set -euo pipefail
 V=${V:-b2l-metal-v180}
 R=$(cd "$(dirname "$0")/.." && pwd)
-O=~/Developer/s10-port/build-metal/$V-macos
+O="${BUILD_METAL:-$HOME/Developer/s10-port/build-metal}/$V"-macos
 T=$O.src
 SDK=$(xcrun --sdk macosx --show-sdk-path)
 CC="xcrun --sdk macosx clang -target arm64e-apple-macos26.0 -isysroot $SDK -O2 -fno-ptrauth-returns -fno-ptrauth-calls -Wno-deprecated-declarations -Wno-unused"
