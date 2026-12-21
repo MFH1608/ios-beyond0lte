@@ -212,7 +212,7 @@ void b2l_menu_render(uint32_t *pixels, uint32_t stride, uint32_t width, uint32_t
     if (v->note) note_lines(&c, margin, y + (int)big.h + bar_gap + 16 + (compact ? 32 : 48),
                             (unsigned)cw / big.w, v->note);
 
-    static const char *const keys[3][2] = { { "Touch / Vol +/-", "move" }, { "Tap / Power", "select" }, { "Bixby", "stop the timer" } };
+    static const char *const keys[3][2] = { { "Vol +/-", "move" }, { "Touch / Bixby", "select" }, { "Any key", "stops the timer" } };
     int kx = margin + (compact ? 32 : 64);
     y = H - (compact ? 80 : 120) - 3 * ((int)big.h + footer_gap);
     for (unsigned i = 0; i < 3; i++, y += (int)big.h + footer_gap) {

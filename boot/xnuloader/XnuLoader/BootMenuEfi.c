@@ -76,7 +76,9 @@ ReadKey(VOID)
     if (Key.ScanCode == SCAN_UP) return B2L_KEY_UP;
     if (Key.ScanCode == SCAN_DOWN) return B2L_KEY_DOWN;
     if (Key.UnicodeChar == CHAR_CARRIAGE_RETURN) return B2L_KEY_SELECT;
-    if (Key.ScanCode == SCAN_ESC) return B2L_KEY_BACK;
+    /* Bixby is Esc on the keypad.  With a dead power button it is the hardware select key;
+     * any key (including Esc) still stops the countdown in b2l_menu_event. */
+    if (Key.ScanCode == SCAN_ESC) return B2L_KEY_SELECT;
     return B2L_KEY_NONE;    /* SCAN_LEFT/RIGHT: the keypad's power+volume long-press combos, unused here */
 }
 
