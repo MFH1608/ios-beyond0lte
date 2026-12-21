@@ -13,6 +13,11 @@ pre=r'''
 #include <initializer_list>
 #include <cstdarg>
 static uint64_t tick=123;
+static uint32_t touch_glove=1;
+static bool PE_parse_boot_argn(const char *name, void *value, int size) {
+  if (!strcmp(name, "b2l_touch_glove")) { assert(size == sizeof(uint32_t)); *(uint32_t*)value = touch_glove; return true; }
+  return false;
+}
 void b2l_diag_record(const char*,...){}
 struct Op {bool write;unsigned cmd;std::vector<uint8_t> bytes;bool ok;};
 struct B2LInput {
@@ -30,7 +35,7 @@ struct B2LInput {
  void initializeTouch();
  void good(){ops={{false,0x22,{0x53,0x45,0x37,0x71,0},true},
   {false,0x21,{0x80},true},{false,0x55,{0x20},true},
-  {true,0x62,{0x62},true},{true,0x30,{0x30,0x61,0},true},{true,0x10,{0x10},true}};next=0;}
+  {true,0x62,{0x62},true},{true,0x30,{0x30,0x69,0},true},{true,0x10,{0x10},true}};next=0;}
 };
 '''
 post=r'''
@@ -52,6 +57,11 @@ int main(){
  // Valid bus reads with wrong integrity or boot status must not enable sensing.
  for(unsigned which=0;which<2;++which){B2LInput s;s.good();s.ops[which?2:1].bytes[0]=0;
   s.initializeTouch();assert(!s.touch&&s.initPending&&s.next==3);}
+ // S10e build 24: SET_TOUCHFUNCTION defaults to 0x69 (GLOVE); b2l_touch_glove=0 writes Samsung's 0x61 only.
+ {touch_glove=0;B2LInput s;s.ops={{false,0x22,{0x53,0x45,0x37,0x61,0},true},
+   {false,0x21,{0x80},true},{false,0x55,{0x20},true},
+   {true,0x62,{0x62},true},{true,0x30,{0x30,0x61,0},true},{true,0x10,{0x10},true}};s.next=0;
+  s.initializeTouch();assert(s.touch&&s.next==6);touch_glove=1;}
 }
 '''
 with tempfile.TemporaryDirectory(prefix='b2l-input-init-') as td:

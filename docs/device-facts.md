@@ -112,7 +112,9 @@ panel profile at build time (`platform/s10/kernel/b2l_board_config.h`).
 - Panel brightness AOR table for s6e3fa7 is derived from the documented range and
   log mapping; on-device tuning may adjust nits endpoints.
 - Touch firmware `y761_beyond0_phole.bin` is referenced by the live DT but is not
-  loaded by the kernel or the UEFI touch DXE in this scaffold.
+  loaded by the kernel or the UEFI touch DXE in this scaffold; the kernel's
+  `B2LInput` writes Samsung's GLOVE touch function (`0x69`) by default on the
+  S10e (`b2l_touch_glove=0` writes `0x61`), while the UEFI DXE keeps `0x61`.
 - The live DTB is not committed: install it locally with
   `scripts/install-live-dtb.py` before building the firmware.
 - Raw by-name access to every read-only partition was not re-probed in the live
