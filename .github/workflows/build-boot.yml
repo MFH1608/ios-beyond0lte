@@ -46,6 +46,8 @@ on:
       - '!scripts/build-metal-macos.sh'
       - '!scripts/build-gl.sh'
       - '!scripts/build-gl-app.sh'
+      - '!scripts/check-graphics-set.py'
+      - '!scripts/ci-fail-annotate.sh'
       - 'tests/**'
       - 'userland/audio-plugin/**'   # embedded in the kernel (build-audio-plugin.py)
       - 'userland/b2l-bluetool.c'    # embedded in the kernel (build-bluetool-dylib.py)

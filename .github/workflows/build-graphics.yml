@@ -1,0 +1,167 @@
+# Build the GPU userland the kernel publishes from SYSTEM on a GitHub macOS runner:
+# Mesa 25.0.7 (panfrost, Bifrost compiler) with this repository's gpu/mesa overlay and patches,
+# the Metal sets b2l-metal-v5 (B2LMetalV3, the CPU-renderer plug-in and fallback) and the current
+# B2L_METAL_SET (gpu/kernel/b2l_metal_set.h, Scion's Mali driver and the plug-in backboardd draws
+# with), and the EAGL sets b2l-gl-v9 / b2l-gl-v14.
+#
+# The output holds our code and Mesa only, no Apple binary. Like the kernel it is uploaded inside a
+# 7z archive encrypted with the B2L_ARTIFACT_PASSWORD secret. tools/host/build-system-image.sh
+# copies it into SYSTEM (GRAPHICS_DIR=); scripts/check-graphics-set.py compares it with the file
+# list of kernel/overlay/bsd/kern/b2l_userspace_seed.h.
+name: Build GPU userland (Mesa + Metal)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, beyond0lte]
+    paths:
+      - 'gpu/mesa/**'
+      - 'gpu/metal/**'
+      - 'gpu/gles/**'
+      - 'gpu/kernel/b2l_metal_set.h'
+      - 'scripts/build-mesa.sh'
+      - 'scripts/build-metal.sh'
+      - 'scripts/build-metal-scion.sh'
+      - 'scripts/build-gl.sh'
+      - 'scripts/build-gl-app.sh'
+      - 'scripts/unsign-branches.py'
+      - 'scripts/check-graphics-set.py'
+      - 'scripts/ci-fail-annotate.sh'
+      - 'tools/srctree.py'
+      - 'kernel/overlay/bsd/kern/b2l_userspace_seed.h'
+      - '.github/workflows/build-graphics.yml'
+
+jobs:
+  build:
+    name: Mesa + Metal sets (iOS 26 arm64e)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Artifact password present
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          [[ ${#B2L_ARTIFACT_PASSWORD} -ge 12 ]] || {
+            echo "::error::Set the B2L_ARTIFACT_PASSWORD repository secret (12+ characters)."
+            exit 1; }
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Workspace paths, Metal set and runner tools
+        run: |
+          mkdir -p out/logs out/graphics
+          set_name=$(python3 - <<'PY'
+          import pathlib, re
+          h = pathlib.Path('gpu/kernel/b2l_metal_set.h').read_text()
+          print(re.search(r'#define\s+B2L_METAL_SET\s+"([^"]+)"', h).group(1))
+          PY
+          )
+          [ -n "$set_name" ] || { echo "::error::no B2L_METAL_SET"; exit 1; }
+          {
+            echo "METAL_SET=$set_name"
+            echo "SCION_COMMIT=$(cat gpu/metal/scion/SCION-COMMIT)"
+            echo "HAKIOS=$GITHUB_WORKSPACE/out/scion"
+            echo "MESA_BUILD=$GITHUB_WORKSPACE/out/build-mesa"
+            echo "MESA_OUT=$GITHUB_WORKSPACE/out/build-mesa/out"
+            echo "GL_BUILD=$GITHUB_WORKSPACE/out/build-gl"
+            echo "BUILD_METAL=$GITHUB_WORKSPACE/out/build-metal"
+          } >> "$GITHUB_ENV"
+          echo "Metal set: $set_name; Scion: $(cat gpu/metal/scion/SCION-COMMIT)"
+
+      - name: Python 3.12 (Mesa's meson scripts; the runner's default python3 is newer than Mesa 25.0.7 knows)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Toolchain
+        run: |
+          brew update
+          brew install meson ninja bison flex sevenzip
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          # The sets are built with the iOS 26 SDK (target arm64e-apple-ios26.0, iOS 26 Metal headers):
+          # take the newest Xcode 26 the runner has, else stay on its default.
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          [ -n "$x" ] && sudo xcode-select -s "$x/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          echo "::notice title=Xcode::$(xcodebuild -version | tr '\n' ' ') iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version); available: $(ls -d /Applications/Xcode*.app | xargs -n1 basename | tr '\n' ' ')"
+
+      - name: Scion reference (pinned; build-gl.sh takes HakiOS's EAGL bridge from its userland/)
+        run: |
+          git init -q "$HAKIOS"
+          git -C "$HAKIOS" fetch -q --depth 1 https://github.com/Scion-Project/hackios-xnu-kernel.git "$SCION_COMMIT"
+          git -C "$HAKIOS" checkout -q FETCH_HEAD
+          test -f "$HAKIOS/userland/mkeagl.py"
+          test -f "$HAKIOS/userland/src/eagl.c"
+          test -f "$HAKIOS/userland/src/gl_osmesa.c"
+
+      - name: Mesa 25.0.7 (panfrost, libOSMesa, libhakiosair)
+        run: |
+          bison --version | head -1; flex --version; python3 --version; meson --version
+          bash scripts/build-mesa.sh > out/logs/mesa-step.log 2>&1 || {
+            cat out/logs/mesa-step.log
+            tail -n 80 "$MESA_BUILD/meson-setup.log" "$MESA_BUILD/ninja.log" 2>/dev/null
+            bash scripts/ci-fail-annotate.sh "Mesa" "$MESA_BUILD/ninja.log" out/logs/mesa-step.log \
+              "$MESA_BUILD/build-softpipe-panfrost/meson-logs/meson-log.txt"
+            exit 1; }
+          cat out/logs/mesa-step.log
+
+      - name: b2l-metal-v5 (B2LMetalV3, CPU-renderer plug-in)
+        run: |
+          V=b2l-metal-v5 BUNDLE=B2LMetalV3 bash scripts/build-metal.sh > out/logs/metal-v5.log 2>&1 \
+            || { cat out/logs/metal-v5.log; bash scripts/ci-fail-annotate.sh "b2l-metal-v5" out/logs/metal-v5.log; exit 1; }
+          cat out/logs/metal-v5.log
+
+      - name: Current Metal set (Scion Mali driver and plug-in)
+        run: |
+          V="$METAL_SET" bash scripts/build-metal-scion.sh > out/logs/metal-set.log 2>&1 \
+            || { cat out/logs/metal-set.log; bash scripts/ci-fail-annotate.sh "$METAL_SET" out/logs/metal-set.log; exit 1; }
+          cat out/logs/metal-set.log
+
+      - name: b2l-gl-v9 (EAGL bridge)
+        run: |
+          V=b2l-gl-v9 bash scripts/build-gl.sh > out/logs/gl-v9.log 2>&1 \
+            || { cat out/logs/gl-v9.log; bash scripts/ci-fail-annotate.sh "b2l-gl-v9" out/logs/gl-v9.log; exit 1; }
+          cat out/logs/gl-v9.log
+
+      - name: b2l-gl-v14 (EAGL bridge for apps)
+        run: |
+          V=b2l-gl-v14 bash scripts/build-gl-app.sh > out/logs/gl-v14.log 2>&1 \
+            || { cat out/logs/gl-v14.log; bash scripts/ci-fail-annotate.sh "b2l-gl-v14" out/logs/gl-v14.log; exit 1; }
+          cat out/logs/gl-v14.log
+
+      - name: Collect and check against the kernel's file list
+        run: |
+          set -euo pipefail
+          g=out/graphics; rm -rf "$g"; mkdir -p "$g"
+          cp -R "$BUILD_METAL/b2l-metal-v5" "$g/"
+          cp -R "$BUILD_METAL/$METAL_SET" "$g/"
+          cp -R "$GL_BUILD/b2l-gl-v9" "$g/"
+          cp -R "$GL_BUILD/b2l-gl-v14" "$g/"
+          python3 scripts/check-graphics-set.py --list
+          python3 scripts/check-graphics-set.py "$g"
+          for f in $(find "$g" -type f ! -name '*.plist'); do echo "== $f"; otool -L "$f" | tail -n +2; done
+          (cd "$g" && find . -type f | sort | xargs shasum -a 256) | tee out/graphics-SHA256SUMS
+          cp out/graphics-SHA256SUMS "$g/SHA256SUMS"
+
+      - name: Encrypt (7z AES-256, encrypted file names)
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          cd out/graphics
+          7zz a -t7z -mhe=on -p"$B2L_ARTIFACT_PASSWORD" ../b2l-graphics.7z . >/dev/null
+          7zz t -p"$B2L_ARTIFACT_PASSWORD" ../b2l-graphics.7z >/dev/null
+          ls -l ../b2l-graphics.7z
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: b2l-graphics-${{ github.run_number }}
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            out/b2l-graphics.7z
+            out/graphics-SHA256SUMS
