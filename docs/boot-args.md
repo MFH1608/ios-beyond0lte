@@ -25,6 +25,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `-enable_kprintf_spam` | `pexpert/arm/pe_kprintf.c:52` |
 | `exception_log_max_pid=4096` | `osfmk/kern/exception.c:140` |
 | `ignition_level=0` | iOS user space (not read by the kernel) |
+| `interrupt-masked-debug-mode=1` | **nobody** |
 | `keepsyms=1` | `bsd/dev/dtrace/dtrace.c:19457`, `osfmk/arm64/arm_vm_init.c:1610`, `osfmk/arm64/sptm/arm_init_sptm.c:1653` |
 | `launchd_unsecure_cache=1` | launchd (B2L: it loads the unsigned dyld cache) |
 | `rd=b2l-userdata` | `bsd/dev/b2l_ufs_disk.c:292`, `bsd/kern/bsd_init.c:460`, `iokit/bsddev/IOKitBSDInit.cpp:733` |
@@ -62,11 +63,11 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_cc_reset` | `bsd/kern/b2l_apps_layout.h:106` |
 | `b2l_chg_ilim` | `iokit/Kernel/arm/B2LBattery.h:515` |
 | `b2l_chg_wdt` | `iokit/Kernel/arm/B2LBattery.h:511` |
-| `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
 | `b2l_chip_id` | `iokit/Kernel/IOUserClient.cpp:2821`, `iokit/Kernel/arm/B2LPlatformExpert.cpp:130` |
 | `b2l_clcd_backlight` | `iokit/Kernel/arm/B2LFramebuffer.cpp:463` |
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
 | `b2l_diag` | `bsd/kern/b2l_amfi.c:204`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
+| `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
 | `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:684` |
 | `b2l_ext_reset` | `bsd/kern/b2l_apps_layout.h:159` |
 | `b2l_fair_ms` | `iokit/Kernel/arm/B2LMaliService.cpp:495` |
@@ -82,6 +83,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:873` |
 | `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:735` |
 | `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:896` |
+| `b2l_hang_bt` | `bsd/kern/kern_exit.c:2181` |
 | `b2l_haptic` | `iokit/Kernel/arm/B2LHaptic.h:122` |
 | `b2l_haptic_adt` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:221` |
 | `b2l_haptic_test` | `iokit/Kernel/arm/B2LHaptic.h:123` |

@@ -31,8 +31,9 @@ static bool root_type(vnode_t vp,enum vtype t){return vp&&vp->type==(int)t;}
 #define IO_SYNC 1
 #define MNT_WAIT 1
 static const unsigned char b2l_apps_executable[1]={0};
+static const unsigned char b2l_sb_dylib[4]={1,2,3,4};
 static bool b2l_apps_payload_equal(const unsigned char*s,size_t bytes,size_t off,const unsigned char*a,size_t n,bool native){
- assert(!native&&off<=bytes&&n<=bytes-off);return !memcmp(s+off,a,n);
+ assert((!native||s==b2l_sb_dylib)&&off<=bytes&&n<=bytes-off);return !memcmp(s+off,a,n);
 }
 static int fail_write,fail_read,fail_sync,writes,reads,syncs;
 static int vnode_getattr(vnode_t p,struct vnode_attr *v,int ctx){(void)ctx;*v=(struct vnode_attr){p->owner,p->mode,p->links,p->bytes};return 0;}
@@ -65,6 +66,9 @@ int main(void){
  reset();fail_sync=1;assert(b2l_apps_sync_payload(&n,payload,sizeof(payload),0755,true,0)==EIO);
  reset();n.bytes=sizeof(payload);n.links=2;memcpy(n.data,payload,sizeof(payload));assert(!b2l_apps_sync_payload(&n,payload,sizeof(payload),0755,false,0)&&!writes&&!syncs);
  n.data[9999]^=1;assert(b2l_apps_sync_payload(&n,payload,sizeof(payload),0755,false,0)==EIO&&!writes);
+ /* S10e build 17: reading back the published SpringBoard dylib allows native-cache translated code words. */
+ reset();n.bytes=sizeof(b2l_sb_dylib);n.links=2;memcpy(n.data,b2l_sb_dylib,sizeof(b2l_sb_dylib));
+ assert(!b2l_apps_sync_payload(&n,b2l_sb_dylib,sizeof(b2l_sb_dylib),0755,false,0)&&!writes&&!syncs);
  reset();assert(b2l_apps_sync_payload(&n,payload,0,0755,true,0)==EINVAL);assert(b2l_apps_sync_payload(&n,payload,4*1024*1024+1,0755,true,0)==EINVAL);
  puts("actual bootstrap payload writer: bounded/prefix-resume/corruption/metadata/I-O refusal PASS");
 }

@@ -269,6 +269,10 @@ jobs:
           python3 tests/test_blit_scaled.py
           python3 tests/test_framebuffer_swap.py
           python3 tests/test_package_boot.py
+          python3 tests/test-boot-args.py
+          python3 tests/test-command-line.py
+          python3 tests/test-userspace-seed.py
+          python3 tests/test-apps-payload-compare.py
           B2L_EXTERNAL_MEMORY_MAP="$MU_WORK_TREE/Platforms/Samsung/beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.c" \
             python3 tests/test_memory_profile.py
 
