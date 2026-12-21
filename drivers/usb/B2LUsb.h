@@ -20,24 +20,29 @@
 #define B2L_USB_DWC3_PA       B2L_SOC_USB_DWC3_PA
 #define B2L_USB_PHY_PA        B2L_SOC_USB_PHY_PA
 
-static void b2l_usb_probe(void)
+static inline uint32_t b2l_usb_rd(volatile uint8_t *p, uint32_t off)
+{
+    return *(volatile uint32_t *)(p + off);
+}
+
+extern "C" void b2l_usb_probe(void)
 {
     uint32_t on = 1;
     PE_parse_boot_argn("b2l_usb", &on, sizeof(on));
     if (!on) { b2l_diag_record("B2L USB: off (b2l_usb=0)\n"); return; }
     volatile uint8_t *pmu = (volatile uint8_t *)ml_io_map(B2L_USB_PMU_PA, 0x3000);
     if (!pmu) return;
-    uint32_t pdc = b2l_batt_rd(pmu, B2L_USB_PD_FSYS0A), pds = b2l_batt_rd(pmu, B2L_USB_PD_FSYS0A + 4);
+    uint32_t pdc = b2l_usb_rd(pmu, B2L_USB_PD_FSYS0A), pds = b2l_usb_rd(pmu, B2L_USB_PD_FSYS0A + 4);
     b2l_diag_record("B2L USB: pd fsys0a config %x status %x | pmu usbdrd_phy_ctrl %x\n", pdc, pds,
-        b2l_batt_rd(pmu, B2L_USB_PHY_CTRL));
+        b2l_usb_rd(pmu, B2L_USB_PHY_CTRL));
     if (!(pds & 1)) { b2l_diag_record("B2L USB: FSYS0A powered off: nothing more read\n"); return; }
     volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(B2L_USB_CMU_PA, 0x4000);
     if (!cmu) return;
     static const uint16_t gates[] = { 0x2008, 0x200c, 0x2010, 0x2014, 0x2018, 0x201c, 0x2020, 0x2024, 0x2028, 0x202c, 0x2030 };
     static const uint16_t qchs[] = { 0x3000, 0x3020, 0x3028, 0x302c, 0x3030 };
     uint32_t g[11], q[5];
-    for (unsigned i = 0; i < 11; i++) g[i] = b2l_batt_rd(cmu, gates[i]);
-    for (unsigned i = 0; i < 5; i++) q[i] = b2l_batt_rd(cmu, qchs[i]);
+    for (unsigned i = 0; i < 11; i++) g[i] = b2l_usb_rd(cmu, gates[i]);
+    for (unsigned i = 0; i < 5; i++) q[i] = b2l_usb_rd(cmu, qchs[i]);
     b2l_diag_record("B2L USB: cmu gates 2008..2030 %x %x %x %x %x %x %x %x %x %x %x | qch ref %x apb %x pcs %x ctrl %x link %x\n",
         g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], g[9], g[10], q[0], q[1], q[2], q[3], q[4]);
     /* ACLK_BUS (0x2014), BUS_CLK_EARLY (0x2020), APB pclk of the PHY (0x202c); Q-channels of the link and APB */
@@ -48,14 +53,14 @@ static void b2l_usb_probe(void)
     volatile uint8_t *phy = (volatile uint8_t *)ml_io_map(B2L_USB_PHY_PA, 0x1000);
     if (!d || !phy) return;
     b2l_diag_record("B2L USB: dwc3 gsnpsid %x gctl %x gsts %x gusb2phycfg %x gusb3pipectl %x gevnt %x:%x size %x count %x\n",
-        b2l_batt_rd(d, 0xc120), b2l_batt_rd(d, 0xc110), b2l_batt_rd(d, 0xc118), b2l_batt_rd(d, 0xc200),
-        b2l_batt_rd(d, 0xc2c0), b2l_batt_rd(d, 0xc404), b2l_batt_rd(d, 0xc400), b2l_batt_rd(d, 0xc408), b2l_batt_rd(d, 0xc40c));
+        b2l_usb_rd(d, 0xc120), b2l_usb_rd(d, 0xc110), b2l_usb_rd(d, 0xc118), b2l_usb_rd(d, 0xc200),
+        b2l_usb_rd(d, 0xc2c0), b2l_usb_rd(d, 0xc404), b2l_usb_rd(d, 0xc400), b2l_usb_rd(d, 0xc408), b2l_usb_rd(d, 0xc40c));
     b2l_diag_record("B2L USB: dwc3 dcfg %x dctl %x devten %x dsts %x dalepena %x ghwparams0..3 %x %x %x %x\n",
-        b2l_batt_rd(d, 0xc700), b2l_batt_rd(d, 0xc704), b2l_batt_rd(d, 0xc708), b2l_batt_rd(d, 0xc70c),
-        b2l_batt_rd(d, 0xc720), b2l_batt_rd(d, 0xc140), b2l_batt_rd(d, 0xc144), b2l_batt_rd(d, 0xc148), b2l_batt_rd(d, 0xc14c));
+        b2l_usb_rd(d, 0xc700), b2l_usb_rd(d, 0xc704), b2l_usb_rd(d, 0xc708), b2l_usb_rd(d, 0xc70c),
+        b2l_usb_rd(d, 0xc720), b2l_usb_rd(d, 0xc140), b2l_usb_rd(d, 0xc144), b2l_usb_rd(d, 0xc148), b2l_usb_rd(d, 0xc14c));
     for (unsigned o = 0; o < 0x80; o += 0x20)
-        b2l_diag_record("B2L USB: phy +%02x %x %x %x %x %x %x %x %x\n", o, b2l_batt_rd(phy, o), b2l_batt_rd(phy, o + 4),
-            b2l_batt_rd(phy, o + 8), b2l_batt_rd(phy, o + 12), b2l_batt_rd(phy, o + 16), b2l_batt_rd(phy, o + 20),
-            b2l_batt_rd(phy, o + 24), b2l_batt_rd(phy, o + 28));
+        b2l_diag_record("B2L USB: phy +%02x %x %x %x %x %x %x %x %x\n", o, b2l_usb_rd(phy, o), b2l_usb_rd(phy, o + 4),
+            b2l_usb_rd(phy, o + 8), b2l_usb_rd(phy, o + 12), b2l_usb_rd(phy, o + 16), b2l_usb_rd(phy, o + 20),
+            b2l_usb_rd(phy, o + 24), b2l_usb_rd(phy, o + 28));
 }
 #endif

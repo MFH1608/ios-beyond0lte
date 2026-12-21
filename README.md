@@ -65,7 +65,7 @@ Status table and measurements below describe the inherited S10/S10+ bring-up unl
 | **OpenGL ES (apps)** | 🚧 One game tested | Geometry Dash 2.208 is playable: up to 60 fps made and 58 shown, about 30 fps in busy levels (build 0352) |
 | **Audio** | ✅ Works | iOS sound on the bottom speaker (build 0279) and Bluetooth headphones; no earpiece or microphone yet |
 | **Bluetooth** | ✅ Works | Toggle, device list, headphones with A2DP sound (build 0282) |
-| **Battery** | ✅ Works | Real percentage in the status bar and Settings, cable shown (build 0355); read-only MAX77705 driver. No charging under iOS yet (charger watchdog), no temperature: [docs/battery/status.md](docs/battery/status.md) |
+| **Battery** | Ported from S10e (untested here) | HSI2C MAX77705 gauge/charger, ADC thermistors, temperature-gated watchdog kick and charge limits; 3100 mAh design capacity on SM-G970F: [docs/battery/status.md](docs/battery/status.md) |
 | **Display brightness** | ✅ Works | The iOS slider drives the s6e3ha9 panel over DSIM (AOR, log scale, fade, floor; build 0373); no auto-brightness: [docs/brightness/status.md](docs/brightness/status.md) |
 | **USB to a Mac** | ✅ Works | CDC-ACM serial port: kernel log and iOS `os_log` live, console, screenshots, touch, root file access, sideload (builds 0376–0379; driver from Jesvi-iOS) |
 | **Torch, vibrator** | 🚧 Partial | Torch lit by a boot test (0356); vibrator pulse felt at boot (0359), not yet driven by iOS |

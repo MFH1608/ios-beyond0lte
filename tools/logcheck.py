@@ -36,8 +36,9 @@ PARTS = [
      [r'off \(b2l_usb=0\)', r'no glue']),
     ('Haptic', r'B2L HAPTIC', [r'boot pulse', r'counts per period'],                                    # B2LHaptic.h:155,163
      [r'not taken.*driver off', r'no vibrator', r'stays closed', r'too fast to trust', r'too coarse'], [r'off \(b2l_haptic=0\)']),
-    ('Battery', r'B2L (BATT|PWR)', [r'given to iOS', r'start \(read only\)', r'soc='],                 # B2LBattery.h:316,429,460
-     [r'power source not made', r'pin map failed', r'read .* failed', r'off until the next start', r'thread start failed'], []),
+    ('Battery', r'B2L (BATT|PWR)', [r'MAX77705 fuel gauge', r'charging (allowed|NOT allowed)', r'B2L BATTERY: \d+ %'],
+     [r'not mapped', r'does not take timings', r'no bus lock', r'no timer', r'fuel gauge not answering',
+      r'peripheral thread start failed'], [r'off \(b2l_battery=0\)']),
     ('Panel / backlight', r'B2L (PANEL|BL)', [r'slider linked', r'nits -> AOR', r'setProperties on AppleCLCD'],  # B2LPanel.h:230,267
      [r'slider not linked', r'not mapped or no thread', r'DCS off'], [r'off \(b2l_panel=0\)']),
     ('Audio', r'B2L AUDIO', [r'ios-ready', r'amps-kept', r'ios-play amp=on'],                           # B2LAudio.h:752,913,1000

@@ -33,6 +33,7 @@
 #define B2L_BOARD_NAME        "beyond0lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond0lte"
 #define B2L_BOARD_MODEL       "SM-G970F"
+#define B2L_BATTERY_MAH       3100u
 #define B2L_PANEL_S6E3FA7     1
 #define B2L_PANEL_VTOTAL      2304u
 #define B2L_AOR_MIN           0x0014u
@@ -42,6 +43,7 @@
 #define B2L_BOARD_NAME        "beyond1lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond1lte"
 #define B2L_BOARD_MODEL       "SM-G973F"
+#define B2L_BATTERY_MAH       3400u
 #define B2L_PANEL_S6E3HA9     1
 #define B2L_PANEL_VTOTAL      3064u
 #define B2L_AOR_MIN           0x0014u
@@ -51,6 +53,7 @@
 #define B2L_BOARD_NAME        "beyond2lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond2lte"
 #define B2L_BOARD_MODEL       "SM-G975F"
+#define B2L_BATTERY_MAH       4100u
 #define B2L_PANEL_S6E3HA9     1
 #define B2L_PANEL_VTOTAL      3064u
 #define B2L_AOR_MIN           0x0014u

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* B1L-0357: the vibrator. Included by B2LCPU.cpp after B2LBattery.h, whose locked MAX77705 bus it borrows.
+/* B1L-0357: the vibrator. Included by B2LCPU.cpp after B2LAudio.h; it uses the MAX77705 bus of B2LBattery.h.
  * Facts (Samsung max77705_haptic.c / pwm-samsung.c / cmucal-sfr.c, facts only): the LRA is driven by the MAX77705
  * motor driver (MCONFIG 0x66:0x10, MOTOR_EN bit6) fed by SoC PWM timer 1 (pwm@10510000), 48 828 ns period,
  * 75 % duty in the DT. PWM clock: CMU_PERIC0 0x10400000 +0x2020 (gate), +0x3014 (QCH).
@@ -8,6 +8,13 @@
 #ifndef B2L_HAPTIC_H
 #define B2L_HAPTIC_H
 
+/* B2LBattery.h owns the MAX77705 HSI2C bus now; the haptic driver shares it through these. */
+extern "C" bool b2l_batt_reg_read(uint8_t addr, uint8_t reg, uint8_t *out, unsigned n);
+extern "C" bool b2l_batt_reg_write(uint8_t addr, uint8_t reg, uint8_t value);
+
+#define B2L_HAP_MAX      0x66
+#define B2L_HAP_MAIN1    0x02
+#define B2L_HAP_MCONFIG  0x10
 #define B2L_PWM_PA       0x10510000
 #define B2L_PERIC0_PA    0x10400000
 #define B2L_PWM_GATE     0x2020
@@ -22,6 +29,8 @@ static volatile uint32_t b2l_hap_peak;
 static volatile bool b2l_hap_ready, b2l_hap_dead;
 static unsigned b2l_hap_said;
 
+static uint32_t b2l_hap_rd(volatile uint8_t *p, uint32_t o) { return *(volatile uint32_t *)(p + o); }
+static void b2l_hap_wr(volatile uint8_t *p, uint32_t o, uint32_t v) { *(volatile uint32_t *)(p + o) = v; __asm__ volatile ("dsb sy" ::: "memory"); }
 static uint32_t b2l_pwm_rd(uint32_t o) { return *(volatile uint32_t *)(b2l_pwm + o); }
 static void b2l_pwm_wr(uint32_t o, uint32_t v) { *(volatile uint32_t *)(b2l_pwm + o) = v; }
 
@@ -33,13 +42,10 @@ static uint32_t b2l_hap_cmp(uint32_t cnt, uint32_t peak)
     return cnt - duty - 1;
 }
 
-/* one register of the battery bus, taken and given back around the read (as b2l_batt_round does) */
-static int b2l_hap_read(unsigned which, uint16_t *out)
+/* One MAX77705 motor register; B2LBattery.h locks the shared HSI2C bus per transaction. */
+static bool b2l_hap_read(uint8_t reg, uint8_t *out)
 {
-    if (!b2l_batt_begin(&b2l_max_bus)) return BATT_STUCK;
-    int e = b2l_batt_read(&b2l_max_bus, which, out);
-    if (e != BATT_STUCK) b2l_batt_end(&b2l_max_bus);
-    return e;
+    return b2l_batt_reg_read(B2L_HAP_MAX, reg, out, 1);
 }
 
 static void b2l_pwm_run(bool on, uint32_t peak)
@@ -55,22 +61,19 @@ static void b2l_pwm_run(bool on, uint32_t peak)
 /* MCONFIG write, read back; false = the motor driver is not as expected: everything stops */
 static bool b2l_hap_motor(bool on)
 {
-    if (b2l_max_dead) return false;
+    if (b2l_hap_dead) return false;
     uint8_t want = on ? B2L_MCFG_ON : B2L_MCFG_OFF;
-    IOLockLock(b2l_max_lock);
-    int e = b2l_i2c_write(&b2l_max_bus, 0x66, 0x10, want);
-    uint16_t back = 0xffff;
-    if (e == BATT_OK) e = b2l_hap_read(BATT_MCONFIG, &back);
-    IOLockUnlock(b2l_max_lock);
-    if (e == BATT_OK && back == want) return true;
-    b2l_diag_record("B2L HAPTIC: mconfig %02x not taken (err %d read %x): driver off\n", want, e, back);
+    uint8_t back = 0xff;
+    bool ok = b2l_batt_reg_write(B2L_HAP_MAX, B2L_HAP_MCONFIG, want) && b2l_hap_read(B2L_HAP_MCONFIG, &back);
+    if (ok && back == want) return true;
+    b2l_diag_record("B2L HAPTIC: mconfig %02x not taken (read %x): driver off\n", want, back);
     return false;
 }
 
 static void b2l_hap_stop(void)
 {
-    b2l_hap_dead = true;
     b2l_hap_motor(false);
+    b2l_hap_dead = true;
     if (b2l_pwm) b2l_pwm_run(false, 0);
 }
 
@@ -112,28 +115,25 @@ static void b2l_hap_thread(void *, wait_result_t)
     }
 }
 
-/* called by the battery thread once its bus works (B2LBattery.h) */
-static void b2l_haptic_start(void)
+/* called from the battery driver's peripheral thread once its bus works (B2LBattery.h) */
+extern "C" void b2l_haptic_start(void)
 {
     uint32_t enable = 1, test = 1;
     PE_parse_boot_argn("b2l_haptic", &enable, sizeof(enable));
     PE_parse_boot_argn("b2l_haptic_test", &test, sizeof(test));
     if (!enable) { b2l_diag_record("B2L HAPTIC: off (b2l_haptic=0)\n"); return; }
-    uint16_t main1 = 0, mcfg = 0;
-    IOLockLock(b2l_max_lock);
-    int e = b2l_hap_read(BATT_MAIN1, &main1);
-    if (e == BATT_OK) e = b2l_hap_read(BATT_MCONFIG, &mcfg);
-    IOLockUnlock(b2l_max_lock);
-    if (e != BATT_OK || !(main1 & 0x80) || mcfg != B2L_MCFG_OFF) {
-        b2l_diag_record("B2L HAPTIC: not as expected (err %d main1 %x mconfig %x): no vibrator\n", e, main1, mcfg);
+    uint8_t main1 = 0, mcfg = 0;
+    if (!b2l_hap_read(B2L_HAP_MAIN1, &main1) || !b2l_hap_read(B2L_HAP_MCONFIG, &mcfg) ||
+        !(main1 & 0x80) || mcfg != B2L_MCFG_OFF) {
+        b2l_diag_record("B2L HAPTIC: not as expected (main1 %x mconfig %x): no vibrator\n", main1, mcfg);
         return;
     }
     volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(B2L_PERIC0_PA, 0x4000);
     if (!cmu) return;
-    uint32_t gate = b2l_batt_rd(cmu, B2L_PWM_GATE), qch = b2l_batt_rd(cmu, B2L_PWM_QCH);
-    if (!b2l_aud_gate_open(gate)) { b2l_batt_wr(cmu, B2L_PWM_GATE, gate | (1u << 21)); }   /* CG_VAL, as B2LAudio.h does */
-    if (!b2l_aud_gate_open(b2l_batt_rd(cmu, B2L_PWM_GATE)) || !b2l_aud_qch_open(qch)) {
-        b2l_diag_record("B2L HAPTIC: pwm clock gate %x qch %x stays closed: no vibrator\n", b2l_batt_rd(cmu, B2L_PWM_GATE), qch);
+    uint32_t gate = b2l_hap_rd(cmu, B2L_PWM_GATE), qch = b2l_hap_rd(cmu, B2L_PWM_QCH);
+    if (!b2l_aud_gate_open(gate)) { b2l_hap_wr(cmu, B2L_PWM_GATE, gate | (1u << 21)); }   /* CG_VAL, as B2LAudio.h does */
+    if (!b2l_aud_gate_open(b2l_hap_rd(cmu, B2L_PWM_GATE)) || !b2l_aud_qch_open(qch)) {
+        b2l_diag_record("B2L HAPTIC: pwm clock gate %x qch %x stays closed: no vibrator\n", b2l_hap_rd(cmu, B2L_PWM_GATE), qch);
         return;
     }
     b2l_pwm = (volatile uint8_t *)ml_io_map(B2L_PWM_PA, 0x1000);
@@ -153,7 +153,7 @@ static void b2l_haptic_start(void)
     uint64_t hz = ns ? (uint64_t)(c0 - c1) * 1000000000ULL / ns : 0;
     b2l_pwm_cnt = (uint32_t)(hz * 48828 / 1000000000ULL);
     b2l_diag_record("B2L HAPTIC: gate %x->%x qch %x tcfg0 %x tcfg1 %x tcon %x | timer %llu Hz (%u in %llu ns) -> %u counts per period\n",
-        gate, b2l_batt_rd(cmu, B2L_PWM_GATE), qch, tcfg0, tcfg1, tcon0, hz, c0 - c1, ns, b2l_pwm_cnt);
+        gate, b2l_hap_rd(cmu, B2L_PWM_GATE), qch, tcfg0, tcfg1, tcon0, hz, c0 - c1, ns, b2l_pwm_cnt);
     if (b2l_pwm_cnt > 100000) { b2l_diag_record("B2L HAPTIC: timer too fast to trust: no vibrator\n"); return; }
     if (b2l_pwm_cnt < 20) { b2l_diag_record("B2L HAPTIC: pwm too coarse: no vibrator\n"); return; }
     b2l_hap_ready = true;

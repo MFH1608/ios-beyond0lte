@@ -44,7 +44,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_audio_ios` | `bsd/kern/b2l_audio_seed.h:108` |
 | `b2l_audio_max` | `iokit/Kernel/arm/B2LAudio.h:785` |
 | `b2l_backlight` | `iokit/Kernel/arm/B2LFramebuffer.cpp:409` |
-| `b2l_batt` | `iokit/Kernel/arm/B2LBattery.h:493` |
+| `b2l_battery` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:256` |
 | `b2l_block_daemons` | `bsd/kern/b2l_exec_graphics_diag.h:237` |
 | `b2l_block_tts` | `bsd/kern/b2l_exec_graphics_diag.h:228` |
 | `b2l_bt` | `iokit/Kernel/arm/B2LBluetooth.cpp:76`, `iokit/Kernel/arm/B2LBluetooth.cpp:198` |
@@ -60,6 +60,8 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_cache_restore` | `bsd/kern/b2l_native_cache.c:352` |
 | `b2l_cache_workers` | `bsd/kern/b2l_native_cache.c:397` |
 | `b2l_cc_reset` | `bsd/kern/b2l_apps_layout.h:106` |
+| `b2l_chg_ilim` | `iokit/Kernel/arm/B2LBattery.h:515` |
+| `b2l_chg_wdt` | `iokit/Kernel/arm/B2LBattery.h:511` |
 | `b2l_chip_id` | `iokit/Kernel/IOUserClient.cpp:2821`, `iokit/Kernel/arm/B2LPlatformExpert.cpp:60` |
 | `b2l_clcd_backlight` | `iokit/Kernel/arm/B2LFramebuffer.cpp:401` |
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
@@ -77,9 +79,9 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:748` |
 | `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:610` |
 | `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:771` |
-| `b2l_haptic` | `iokit/Kernel/arm/B2LHaptic.h:119` |
+| `b2l_haptic` | `iokit/Kernel/arm/B2LHaptic.h:122` |
 | `b2l_haptic_adt` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:151` |
-| `b2l_haptic_test` | `iokit/Kernel/arm/B2LHaptic.h:120` |
+| `b2l_haptic_test` | `iokit/Kernel/arm/B2LHaptic.h:123` |
 | `b2l_hfs_purgeable` | `bsd/vfs/vfs_syscalls.c:13756` |
 | `b2l_hw_model` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:86` |
 | `b2l_iokit_trace` | `iokit/Kernel/IOUserClient.cpp:2762` |
@@ -115,9 +117,8 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_thr_crit` | `iokit/Kernel/arm/B2LCPU.cpp:490` |
 | `b2l_thr_hi` | `iokit/Kernel/arm/B2LCPU.cpp:488` |
 | `b2l_thr_lo` | `iokit/Kernel/arm/B2LCPU.cpp:489` |
-| `b2l_torch_test` | `iokit/Kernel/arm/B2LBattery.h:351` |
 | `b2l_unsealed_root` | `bsd/kern/b2l_root_policy.c:16` |
-| `b2l_usb` | `iokit/Kernel/arm/B2LUsb.h:26` |
+| `b2l_usb` | `iokit/Kernel/arm/B2LUsb.h:31` |
 | `b2l_userspace_bootstrap` | `bsd/kern/b2l_exec_bootstrap_cache.h:12`, `bsd/kern/b2l_userspace_seed.h:243` |
 | `b2l_wifi` | `bsd/kern/b2l_userspace_seed.h:216`, `iokit/Kernel/arm/B2LWifi.cpp:250`, `iokit/Kernel/arm/B2LWifi.cpp:650` |
 | `b2l_wifi_nowrite` | `iokit/Kernel/arm/B2LWifi.cpp:251` |

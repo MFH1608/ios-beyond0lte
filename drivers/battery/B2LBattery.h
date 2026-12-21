@@ -1,499 +1,560 @@
 /* SPDX-License-Identifier: BSD-2-Clause
- * B1L-0354, battery step 1: the MAX77705's fuel gauge and charger are read and logged.
- * B1L-0356: also reads, once and without writing, the S2MPB02 torch and the MAX77705 motor registers.
- * B1L-0355, step 2: given to iOS as an IOPMPowerSource (powerd), after Jesvi-iOS RedwoodBattery.cpp (APSL 2.0).
- * No temperature is published until it is measured (step 3).
+ * Battery for iOS: an IOPMPowerSource (what powerd, SpringBoard and wifid look for; without one iOS showed 0 %)
+ * fed by the S10e/S10 MAX77705 fuel gauge and charger. Included by B2LPlatformExpert.cpp, which starts it.
  *
- * I2C by GPIO on hsi2c_45's own pins, pinctrl@15C30000: SCL gpm12-0 (+0x180), SDA gpm13-0 (+0x1A0), one register
- * bank each. This needs none of USI_CMGP3's clocks, mode or timings, whose state after S-Boot is unknown (same choice
- * as B2LAudio.h for the amplifiers, and as Jesvi-iOS for this chip on the S20).
- *
- * The only message this file can send is: START, address+W, one register from b2l_batt_regs, repeated START,
- * address+R, read, STOP. No data byte is ever sent. A released line is checked high before it is used, so a held
- * SDA cannot turn the repeated START into a register write. The interrupt registers (clear on read) are not listed.
- *
- * Facts from the phone's DTB and from LineageOS's Exynos 9820 kernel a412cfaf (GPL: facts only, no code copied):
- * max77705.c, max77705-private.h, max77705_fuelgauge.c, pinctrl-exynos-arm64.c.
- * Kill switch: b2l_batt=0.
+ * Bus: hsi2c@15D60000 (DT /hsi2c@15D60000/max77705@66), the same HSI2C transfer sequence as B2LInput.cpp; the bus
+ * is set up here when the bootloader left it unconfigured (setupBus). The one PMIC write is the charger watchdog kick
+ * (build 30, below, within the thermistor limits); everything else is read only. Addresses and registers after
+ * Samsung's max77705 drivers: fuel gauge 0x36 (RepCap 0x05, RepSOC 0x06, VCell 0x09, Current 0x0A, FullCapRep 0x10),
+ * charger 0x69 (CHG_INT_OK 0xB2: CHGIN_OK 0x40, WCIN_OK 0x20; CHG_DETAILS_00 0xB3 bits 6-5 CHGIN_DTLS, 3 = VBUS
+ * valid; CHG_DETAILS_01 0xB4 low nibble: 0-2 charging, 3-4 full, 5-7 not charging, 8/A/B discharging).
+ * Units: RepSOC 1/256 %, VCell 78.125 uV, Current 1.5625 uV / Rsense with DT fuelgauge,fg_resistor 2 (5 mOhm), i.e.
+ * 0.3125 mA, capacities 5 uVh / 5 mOhm = 1 mAh. DT fuelgauge,capacity_max 1000 / capacity_min 0: the UI value is RepSOC.
  */
 #ifndef B2L_BATTERY_H
 #define B2L_BATTERY_H
-#include <IOKit/IOPlatformExpert.h>
-#include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSSymbol.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include "b2l_board_config.h"
 
-static uint32_t b2l_batt_rd(volatile uint8_t *p, uint32_t off) { return *(volatile uint32_t *)(p + off); }
-static void b2l_batt_wr(volatile uint8_t *p, uint32_t off, uint32_t v)
-{
-    *(volatile uint32_t *)(p + off) = v;
-    __asm__ volatile ("dsb sy" ::: "memory");
-}
-static void b2l_batt_delay(unsigned us) { IODelay(us); }
+#ifndef B2L_BATTERY_MAH
+#define B2L_BATTERY_MAH 3100
+#endif
 
-/* B2L BATT CORE BEGIN: compiled as is by tests/test-battery-i2c.py */
-#define B2L_BATT_SCL 0x180u
-#define B2L_BATT_SDA 0x1A0u
-#define B2L_BATT_FG 0x36u
-#define B2L_BATT_CHG 0x69u
-#define B2L_BATT_TOP 0x66u
+#define B2L_BAT_I2C_PA     0x15D60000ULL
+/* The bootloader leaves this bus unconfigured (B1L S10e boot 11: FS timings 0). As Samsung's exynos-usi-v2 and
+ * i2c-exynos5 drivers: USI_CMGP03 mode = I2C in SYSREG_CMGP (DT /usi@15C22030 usi_v2_mode "i2c"), USI_CON reset
+ * released, USI_OPTION clock-stop on, then fast-mode timings from the DT ipclk (default-clk 200 MHz) for 100 kHz. */
+#define B2L_BAT_SYSREG_PA  0x15C22000ULL
+#define B2L_BAT_USI_MODE   0x30u      /* /usi@15C22030 */
+#define B2L_USI_V2_I2C     0x4u
+/* Pins (build 12: the bus took the USI mode and timings, but a written byte never left the FIFO). DT
+ * /pinctrl@15C30000/hsi2c45-bus: gpm12-0 (SCL), gpm13-0 (SDA), function 2, no pull. Samsung's exynos9820 CMGP bank
+ * table: gpm12 at 0x180, gpm13 at 0x1A0, alive bank type (CON 4 bits at +0, PUD 4 bits at +8). */
+#define B2L_BAT_PINCTRL_PA 0x15C30000ULL
+#define B2L_BAT_PIN_SCL    0x180u
+#define B2L_BAT_PIN_SDA    0x1A0u
+#define B2L_BAT_PIN_FUNC   0x2u
+#define B2L_BAT_IPCLK_HZ   200000000u
+#define B2L_BAT_BUS_HZ     100000u
+#define B2L_BAT_FG         0x36
+#define B2L_BAT_CHG        0x69
+#define B2L_BAT_DESIGN_MAH B2L_BATTERY_MAH
+#define B2L_BAT_PERIOD_MS  10000
+/* S10e build 30: thermistors and the charger's watchdog.
+ * - ADC: DT /adc@15C40000 "samsung,exynos-adc-v3" (no CHUB arbitration sysreg in the S10e DT: the AP alone uses it), its
+ *   clock gate_adcif = CMU_CMGP 0x15C00000 + 0x2004 (CLK_CON_GAT_GOUT_BLK_CMGP_UID_ADC_CMGP_IPCLKPORT_PCLK_S0: bit 20
+ *   MANUAL, bit 21 CG_VAL, Samsung cal-if exynos9820 cmucal-sfr.c), checked before the ADC is touched. Samsung's
+ *   exynos_adc.c v3: CON1 0x00 (SOFT_RESET 4, NON_RESET 2, START 1), CON2 0x04 (C_TIME(6) << 4 | channel), DAT 0x08
+ *   (bit 31 done, 12 bits), INT_EN 0x10; polled here, as Jesvi-iOS does on the S20's same block.
+ * - Watchdog: CHG_CNFG_00 0xB7 = 0x15 from S-Boot (WDTEN on): unkicked, CHG_DTLS reads 0xB about a minute after boot
+ *   and the phone does not charge (build 27). Samsung's max77705_chg_set_wdtmr_kick: CHG_CNFG_06 0xBD WDTCLR (bits 1:0)
+ *   = 01, read-modify-write; the only PMIC write in this file. Done at every poll while a cable is in and
+ *   B2LBatteryTemp.h allows charging; otherwise the watchdog runs out and the charger stops by itself. Currents and
+ *   voltages stay as S-Boot set them (CNFG_02 0x49: 450 mA charge, CNFG_09 0x0f: ~500 mA input).
+ *   Boot-arg b2l_chg_wdt=0: never kick (reads only, as before). */
+#define B2L_BAT_CMGP_PA    0x15C00000ULL
+#define B2L_BAT_ADC_GATE   0x2004u
+#define B2L_BAT_ADC_QCH    0x3008u
+#define B2L_BAT_ADC_PA     0x15C40000ULL
+#define B2L_BAT_CNFG_06    0xBD
+#include "B2LBatteryTemp.h"
 
-enum { BATT_ID, BATT_REV, BATT_STATUS, BATT_REPCAP, BATT_SOC, BATT_FULLREP, BATT_FULLNOM, BATT_VCELL, BATT_CURRENT,
-       BATT_AVG, BATT_INT_OK, BATT_DTLS0, BATT_DTLS1, BATT_MAIN1, BATT_MCONFIG, BATT_MCONFIG2, BATT_COUNT };
-struct b2l_i2c_reg { uint8_t addr, reg, len; };
-static const struct b2l_i2c_reg b2l_batt_regs[BATT_COUNT] = {
-    { B2L_BATT_TOP, 0x00, 1 }, { B2L_BATT_TOP, 0x01, 1 },
-    { B2L_BATT_FG, 0x00, 2 }, { B2L_BATT_FG, 0x05, 2 }, { B2L_BATT_FG, 0x06, 2 }, { B2L_BATT_FG, 0x35, 2 },
-    { B2L_BATT_FG, 0x23, 2 }, { B2L_BATT_FG, 0x09, 2 }, { B2L_BATT_FG, 0x0a, 2 }, { B2L_BATT_FG, 0x0b, 2 },
-    { B2L_BATT_CHG, 0xb2, 1 }, { B2L_BATT_CHG, 0xb3, 1 }, { B2L_BATT_CHG, 0xb4, 1 },
-    /* B1L-0356, vibrator step 1: the motor driver's MAINCTRL1 (BIASEN), MCONFIG (MOTOR_EN, LRA, divider), MCONFIG2 */
-    { B2L_BATT_TOP, 0x02, 1 }, { B2L_BATT_TOP, 0x10, 1 }, { B2L_BATT_TOP, 0x11, 1 },
-};
-/* B1L-0356, torch step 1: S2MPB02 (0x59) ID, ST1, CTRL, then FLED_CTRL1..BST_CTRL2 (0x12..0x1D). INT1 (0x01) clears on read. */
-enum { TORCH_ID, TORCH_ST1, TORCH_CTRL, TORCH_FLED0, TORCH_COUNT = TORCH_FLED0 + 12 };
-static const struct b2l_i2c_reg b2l_torch_regs[TORCH_COUNT] = {
-    { 0x59, 0x00, 1 }, { 0x59, 0x03, 1 }, { 0x59, 0x04, 1 },
-    { 0x59, 0x12, 1 }, { 0x59, 0x13, 1 }, { 0x59, 0x14, 1 }, { 0x59, 0x15, 1 }, { 0x59, 0x16, 1 }, { 0x59, 0x17, 1 },
-    { 0x59, 0x18, 1 }, { 0x59, 0x19, 1 }, { 0x59, 0x1a, 1 }, { 0x59, 0x1b, 1 }, { 0x59, 0x1c, 1 }, { 0x59, 0x1d, 1 },
-};
-enum { BATT_OK, BATT_NACK, BATT_STUCK };
-/* Line 0 is SCL, line 1 SDA. Each is a pin of a GPIO bank (CON +0, 4 bits a pin; DAT +4, 1 bit a pin): they may share one. */
-struct b2l_batt_bus {
-    volatile uint8_t *pins; uint32_t off[2]; unsigned pin[2]; const struct b2l_i2c_reg *regs; unsigned count;
-    uint32_t con[2], dat[2]; bool stuck;
-};
-static void b2l_batt_set(struct b2l_batt_bus *b, unsigned l, unsigned low)
-{
-    unsigned sh = 4 * b->pin[l];
-    uint32_t con = b2l_batt_rd(b->pins, b->off[l]);
-    b2l_batt_wr(b->pins, b->off[l], (con & ~(0xfu << sh)) | (low << sh));   /* 1: output, whose data is 0; 0: released */
-}
-static void b2l_batt_mode(struct b2l_batt_bus *b, unsigned l, unsigned low) { b2l_batt_set(b, l, low); b2l_batt_delay(5); }
-static bool b2l_batt_high(struct b2l_batt_bus *b, unsigned l) { return (b2l_batt_rd(b->pins, b->off[l] + 4) >> b->pin[l]) & 1u; }
-static void b2l_batt_scl_rel(struct b2l_batt_bus *b)
-{
-    b2l_batt_mode(b, 0, 0);
-    for (unsigned i = 0; i < 1000 && !b2l_batt_high(b, 0); ++i) b2l_batt_delay(1);
-    if (!b2l_batt_high(b, 0)) b->stuck = true;
-}
-static bool b2l_batt_start(struct b2l_batt_bus *b)
-{
-    b2l_batt_mode(b, 1, 0);
-    b2l_batt_scl_rel(b);
-    if (!b2l_batt_high(b, 1)) b->stuck = true;
-    if (b->stuck) return false;
-    b2l_batt_set(b, 1, 1);
-    /* SCL pulled low over that edge: no START was seen, and address+R would be written as data */
-    bool seen = b2l_batt_high(b, 0);
-    b2l_batt_delay(5);
-    if (!seen || !b2l_batt_high(b, 0)) { b->stuck = true; return false; }
-    b2l_batt_mode(b, 0, 1);
-    return true;
-}
-static bool b2l_batt_put(struct b2l_batt_bus *b, uint8_t v)
-{
-    for (int i = 7; i >= 0; --i) {
-        bool one = (v >> i) & 1;
-        b2l_batt_mode(b, 1, one ? 0 : 1);
-        b2l_batt_scl_rel(b);
-        if (one && !b2l_batt_high(b, 1)) b->stuck = true;
-        if (b->stuck) return false;
-        b2l_batt_mode(b, 0, 1);
-    }
-    b2l_batt_mode(b, 1, 0);
-    b2l_batt_scl_rel(b);
-    if (b->stuck) return false;
-    bool ack = !b2l_batt_high(b, 1);
-    b2l_batt_mode(b, 0, 1);
-    return ack;
-}
-static uint8_t b2l_batt_get(struct b2l_batt_bus *b, bool more)
-{
-    uint8_t v = 0;
-    b2l_batt_mode(b, 1, 0);
-    for (unsigned i = 0; i < 8; ++i) {
-        b2l_batt_scl_rel(b);
-        if (b->stuck) return 0;
-        v = (uint8_t)((v << 1) | b2l_batt_high(b, 1));
-        b2l_batt_mode(b, 0, 1);
-    }
-    b2l_batt_mode(b, 1, more ? 1 : 0);
-    b2l_batt_scl_rel(b);
-    if (b->stuck) return 0;
-    b2l_batt_mode(b, 0, 1);
-    return v;
-}
-static int b2l_batt_read(struct b2l_batt_bus *b, unsigned which, uint16_t *out)
-{
-    if (which >= b->count) return BATT_NACK;
-    const uint8_t addr = b->regs[which].addr, len = b->regs[which].len;
-    bool ok = b2l_batt_start(b) && b2l_batt_put(b, (uint8_t)(addr << 1)) && b2l_batt_put(b, b->regs[which].reg) &&
-        b2l_batt_start(b) && b2l_batt_put(b, (uint8_t)((addr << 1) | 1));
-    uint16_t v = 0;
-    for (unsigned i = 0; ok && i < len; ++i) {
-        v |= (uint16_t)(b2l_batt_get(b, i + 1 < len) << (8 * i));
-        ok = !b->stuck;
-    }
-    if (!b->stuck) {
-        b2l_batt_mode(b, 1, 1);
-        b2l_batt_scl_rel(b);
-        b2l_batt_mode(b, 1, 0);
-        if (!b2l_batt_high(b, 1)) b->stuck = true;
-    }
-    if (b->stuck) {                                      /* no more clocks: both lines let go */
-        b2l_batt_mode(b, 1, 0);
-        b2l_batt_mode(b, 0, 0);
-        return BATT_STUCK;
-    }
-    if (!ok) return BATT_NACK;
-    *out = v;
-    return BATT_OK;
-}
-/* Only our pin's bits change, in a read-modify-write of the bank: its other pins keep what they have. */
-static void b2l_batt_put_bits(struct b2l_batt_bus *b, uint32_t off, uint32_t mask, uint32_t bits)
-{
-    b2l_batt_wr(b->pins, off, (b2l_batt_rd(b->pins, off) & ~mask) | (bits & mask));
-}
-/* DAT reads back the pins' levels: SDA's read-modify-write would latch SCL's 1 if they share a bank, so one write */
-static void b2l_batt_put_dat(struct b2l_batt_bus *b, uint32_t mask0, uint32_t mask1, uint32_t bits0, uint32_t bits1)
-{
-    if (b->off[0] == b->off[1]) { b2l_batt_put_bits(b, b->off[0] + 4, mask0 | mask1, (bits0 & mask0) | (bits1 & mask1)); return; }
-    b2l_batt_put_bits(b, b->off[0] + 4, mask0, bits0);
-    b2l_batt_put_bits(b, b->off[1] + 4, mask1, bits1);
-}
-/* Pins saved, both lines released and checked high, latches 0 (open drain from here on). */
-static bool b2l_batt_begin(struct b2l_batt_bus *b)
-{
-    b->stuck = false;
-    for (unsigned l = 0; l < 2; ++l) { b->con[l] = b2l_batt_rd(b->pins, b->off[l]); b->dat[l] = b2l_batt_rd(b->pins, b->off[l] + 4); }
-    b2l_batt_mode(b, 1, 0);
-    b2l_batt_mode(b, 0, 0);
-    if (!b2l_batt_high(b, 0) || !b2l_batt_high(b, 1)) return false;
-    b2l_batt_put_dat(b, 1u << b->pin[0], 1u << b->pin[1], 0, 0);
-    return true;
-}
-/* The pins as found. Not after a stuck bus: then both stay released. */
-static void b2l_batt_end(struct b2l_batt_bus *b)
-{
-    uint32_t was_out[2];
-    for (unsigned l = 0; l < 2; ++l) was_out[l] = ((b->con[l] >> (4 * b->pin[l])) & 0xfu) == 1 ? 1u << b->pin[l] : 0;
-    if (was_out[0] | was_out[1]) b2l_batt_put_dat(b, was_out[0], was_out[1], b->dat[0], b->dat[1]);
-    for (unsigned l = 0; l < 2; ++l)                     /* SCL first: no false START */
-        b2l_batt_put_bits(b, b->off[l], 0xfu << (4 * b->pin[l]), b->con[l]);
-}
-/* B1L-0356, torch step 2 (owner: "un test au boot qui allume puis eteint la lampe"). The one register write in this
- * file, closed list: S2MPB02 (0x59) FLED_CTRL1 0x12 and FLED_CUR1 0x14 (leds-s2mpb02.c: TORCH_LED_1 = CUR1 [3:0],
- * CTRL1 [7:6] = 11 torch on, 00 off). Anything else is refused before the bus is touched. */
-/* B1L-0357: the same, with the MAX77705 motor driver's MCONFIG (0x66 0x10, MOTOR_EN) for the vibrator. */
-static int b2l_i2c_write(struct b2l_batt_bus *b, uint8_t addr, uint8_t reg, uint8_t val)
-{
-    if (!((addr == 0x59 && (reg == 0x12 || reg == 0x14)) || (addr == 0x66 && reg == 0x10))) return BATT_NACK;
-    if (!b2l_batt_begin(b)) return BATT_STUCK;
-    bool ok = b2l_batt_start(b) && b2l_batt_put(b, (uint8_t)(addr << 1)) && b2l_batt_put(b, reg) && b2l_batt_put(b, val);
-    if (!b->stuck) {
-        b2l_batt_mode(b, 1, 1);
-        b2l_batt_scl_rel(b);
-        b2l_batt_mode(b, 1, 0);
-        if (!b2l_batt_high(b, 1)) b->stuck = true;
-    }
-    if (b->stuck) {
-        b2l_batt_mode(b, 1, 0);
-        b2l_batt_mode(b, 0, 0);
-        return BATT_STUCK;
-    }
-    b2l_batt_end(b);
-    return ok ? BATT_OK : BATT_NACK;
-}
-static int b2l_torch_write(struct b2l_batt_bus *b, uint8_t reg, uint8_t val) { return b2l_i2c_write(b, 0x59, reg, val); }
-/* All registers, or none. The pins are given back as found unless the bus is stuck. */
-static int b2l_batt_round(struct b2l_batt_bus *b, uint16_t *out, unsigned *at)
-{
-    *at = b->count;
-    if (b->count > 32) return BATT_NACK;
-    if (!b2l_batt_begin(b)) return BATT_STUCK;
-    uint16_t v[32];
-    int err = BATT_OK;
-    for (unsigned i = 0; i < b->count && err == BATT_OK; ++i) {
-        err = b2l_batt_read(b, i, &v[i]);
-        if (err != BATT_OK) *at = i;
-    }
-    if (err == BATT_STUCK) return err;
-    b2l_batt_end(b);
-    if (err == BATT_OK) for (unsigned i = 0; i < b->count; ++i) out[i] = v[i];
-    return err;
-}
-/* fg_resistor = 2 in the phone's DTB: 312.5 uA and 1 mAh a step */
-static int b2l_batt_ma(uint16_t raw) { return (int16_t)raw * 3125 / 10000; }
-static unsigned b2l_batt_mv(uint16_t raw) { return (unsigned)raw * 5u / 64u; }     /* 78.125 uV a step */
-static unsigned b2l_batt_centi(uint16_t raw) { return (unsigned)raw * 100u / 256u; }
-static bool b2l_batt_sane(const uint16_t *v)
-{
-    unsigned mv = b2l_batt_mv(v[BATT_VCELL]);
-    return !(v[BATT_STATUS] & 8u) && mv >= 2500 && mv <= 4600 && b2l_batt_centi(v[BATT_SOC]) <= 11000;
-}
-/* What iOS is told. Charger states from Samsung's max77705_get_charger_state: 0-2 charging, 3-4 full,
- * 5-7 not charging, 8/A/B discharging (B: its watchdog ran out, which nobody here may reset). */
-struct b2l_batt_view { unsigned percent, mv, raw, full; int ma; bool external, charging, charged; };
-static struct b2l_batt_view b2l_batt_view_of(const uint16_t *v)
-{
-    struct b2l_batt_view w;
-    unsigned c = b2l_batt_centi(v[BATT_SOC]) / 100, state = v[BATT_DTLS1] & 0xfu;
-    w.external = (v[BATT_INT_OK] & 0x60u) != 0;          /* CHGIN_OK or WCIN_OK */
-    w.charging = w.external && state <= 2;
-    w.charged = w.external && (state == 3 || state == 4);
-    w.percent = w.charged ? 100 : c > 100 ? 100 : c;    /* whole percent down, as Android shows it */
-    w.mv = b2l_batt_mv(v[BATT_VCELL]);
-    w.ma = b2l_batt_ma(v[BATT_AVG]);
-    w.raw = v[BATT_REPCAP];
-    w.full = v[BATT_FULLREP];
-    return w;
-}
-/* B2L BATT CORE END */
-
-class B2LBatterySource : public IOPMPowerSource {
-    OSDeclareDefaultStructors(B2LBatterySource);
-public:
-    void put(const char *key, OSObject *value)
-    {
-        const OSSymbol *k = OSSymbol::withCString(key);
-        if (k && value) setPSProperty(k, value);
-        OSSafeReleaseNULL(k);
-    }
-    void num(const char *key, long long value)
-    {
-        OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32);
-        put(key, n);
-        OSSafeReleaseNULL(n);
-    }
-    void report(const struct b2l_batt_view &w)
-    {
-        setBatteryInstalled(true);
-        setExternalConnected(w.external);
-        setExternalChargeCapable(w.external);
-        setIsCharging(w.charging);
-        put("FullyCharged", w.charged ? kOSBooleanTrue : kOSBooleanFalse);
-        put("AppleRawExternalConnected", w.external ? kOSBooleanTrue : kOSBooleanFalse);
-        setCurrentCapacity(w.percent);
-        setMaxCapacity(100);
-        setVoltage(w.mv);
-        setAmperage(w.ma);
-        num("InstantAmperage", w.ma);
-        num("AppleRawCurrentCapacity", w.raw);
-        num("AppleRawMaxCapacity", w.full);
-        num("NominalChargeCapacity", w.full);
-        num("DesignCapacity", 3400);                       /* battery,battery_full_capacity in the phone's DTB */
-        OSDictionary *adapter = OSDictionary::withCapacity(2);
-        OSNumber *family = OSNumber::withNumber(w.external ? 0xe0004007ull : 0ull, 32);  /* USBUnknown, Disconnected */
-        if (adapter && family) {
-            adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, family);
-            put(kIOPMPSAdapterDetailsKey, adapter);
-        }
-        OSSafeReleaseNULL(family);
-        OSSafeReleaseNULL(adapter);
-        updateStatus();                                  /* tells powerd when something changed */
-    }
-};
-OSDefineMetaClassAndStructors(B2LBatterySource, IOPMPowerSource);
-
-/* Only valid readings get here: a failed read never becomes 0 %. */
-static void b2l_batt_publish(const uint16_t *v)
-{
-    static B2LBatterySource *source;
-    struct b2l_batt_view w = b2l_batt_view_of(v);
-    if (source) { source->report(w); return; }
-    IOService *platform = IOService::getPlatform();
-    B2LBatterySource *made = OSTypeAlloc(B2LBatterySource);
-    if (!platform || !made || !made->init()) {
-        OSSafeReleaseNULL(made);
-        b2l_diag_record("B2L BATT: power source not made\n");
-        return;
-    }
-    made->report(w);                                     /* complete before powerd can see it */
-    if (!made->attach(platform)) { made->release(); return; }
-    made->setName("B2LBattery");
-    if (!made->start(platform)) { made->detach(platform); made->release(); return; }
-    made->registerService();
-    source = made;
-    b2l_diag_record("B2L BATT: given to iOS, %u%% %s\n", w.percent,
-        w.charging ? "charging" : w.charged ? "charged" : w.external ? "on a cable, not charging" : "on battery");
-}
-#include <pexpert/arm64/b2l_soc.h>
-/* B1L-0356: torch and vibrator, step 1, read only, once. Pins from pinctrl-exynos-arm64.c (9820) and the phone's DTB:
- * PERIC0 0x10430000: gpp3-1 vib-pwm (+0x60), gpg1-7 motor-boost-en (+0xA0), gpg2-4 torch (+0xC0).
- * PERIC1 0x10830000: gpp6-0/1 S2MPB02 bus (+0x40, hsi2c@10920000), gpg3-6 flash (+0xC0). */
-static void b2l_pin_log(volatile uint8_t *p, uint32_t off, unsigned pin, const char *name)
-{
-    b2l_diag_record("B2L %s: con=%x dat=%x pud=%x (pin %u: fn %x level %u)\n", name, b2l_batt_rd(p, off), b2l_batt_rd(p, off + 4),
-        b2l_batt_rd(p, off + 8), pin, (b2l_batt_rd(p, off) >> (4 * pin)) & 0xfu, (b2l_batt_rd(p, off + 4) >> pin) & 1u);
-}
-/* Write, then read back; on any doubt the caller turns the torch off. */
-static bool b2l_torch_set(struct b2l_batt_bus *bus, unsigned idx, uint8_t val)
-{
-    struct b2l_i2c_reg r = { 0x59, b2l_torch_regs[idx].reg, 1 };
-    int err = b2l_torch_write(bus, r.reg, val);
-    uint16_t back = 0xffff;
-    unsigned at;
-    const struct b2l_i2c_reg *regs = bus->regs;
-    unsigned count = bus->count;
-    if (err == BATT_OK) {
-        bus->regs = &r; bus->count = 1;
-        err = b2l_batt_round(bus, &back, &at);
-        bus->regs = regs; bus->count = count;
-    }
-    bool ok = err == BATT_OK && back == val;
-    if (!ok) b2l_diag_record("B2L TORCH: reg %02x <- %02x: %s, read back %x\n", r.reg, val,
-        err == BATT_STUCK ? "bus held" : err == BATT_NACK ? "no ack" : "differs", back);
-    return ok;
-}
-/* Lowest current, 1 s, then the registers as found. Off is tried three times whatever happened. */
-static void b2l_torch_test(struct b2l_batt_bus *bus, const uint16_t *v)
-{
-    uint32_t on = 0;                                     /* B1L-0357: seen by the owner in 0356, now off unless asked */
-    PE_parse_boot_argn("b2l_torch_test", &on, sizeof(on));
-    if (!on) return;
-    const uint8_t ctrl = (uint8_t)v[TORCH_FLED0 + 0], cur = (uint8_t)v[TORCH_FLED0 + 2];   /* 0x12, 0x14 */
-    if (ctrl & 0xc0) { b2l_diag_record("B2L TORCH: test skipped, LED 1 already on (ctrl1=%02x)\n", ctrl); return; }
-    bool lit = b2l_torch_set(bus, TORCH_FLED0 + 2, (uint8_t)((cur & 0xf0) | 1)) &&
-        b2l_torch_set(bus, TORCH_FLED0 + 0, (uint8_t)((ctrl & ~0xc0) | 0xc0));
-    if (lit) IOSleep(1000);
-    bool off = false;
-    for (unsigned i = 0; i < 3 && !off; ++i) off = b2l_torch_set(bus, TORCH_FLED0 + 0, ctrl);
-    bool cur_back = b2l_torch_set(bus, TORCH_FLED0 + 2, cur);
-    b2l_diag_record("B2L TORCH: test %s, off %s, current %s (ctrl1 %02x cur1 %02x)\n", lit ? "lit 1 s at level 1" : "not lit",
-        off ? "confirmed" : "NOT CONFIRMED", cur_back ? "restored" : "not restored", ctrl, cur);
-}
-static void b2l_torch_vib_probe(void)
-{
-    volatile uint8_t *p0 = (volatile uint8_t *)ml_io_map(B2L_SOC_GPIO_PERIC0_PA, 0x1000);
-    if (p0) {
-        b2l_pin_log(p0, 0x60, 1, "HAPTIC gpp3-1 pwm");
-        b2l_pin_log(p0, 0xA0, 7, "HAPTIC gpg1-7 boost");
-        b2l_pin_log(p0, 0xC0, 4, "TORCH gpg2-4 torch");
-    }
-    /* the PERIC1 pins are only touched with their clocks open, as B2LAudio.h does */
-    volatile uint8_t *top = (volatile uint8_t *)ml_io_map(B2L_AUD_CMU_TOP_PA, 0x3000);
-    if (!top || !b2l_aud_gate_open(b2l_batt_rd(top, B2L_AUD_TOP_PERIC1_BUS))) { b2l_diag_record("B2L TORCH: peric1 bus gated\n"); return; }
-    volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(B2L_AUD_CMU_PERIC1_PA, 0x4000);
-    if (!cmu || !b2l_aud_gate_open(b2l_batt_rd(cmu, B2L_AUD_P1_GPIO_PCLK)) || !b2l_aud_qch_open(b2l_batt_rd(cmu, B2L_AUD_P1_GPIO_QCH))) {
-        b2l_diag_record("B2L TORCH: peric1 gpio gated\n");
-        return;
-    }
-    static struct b2l_batt_bus bus;
-    bus.pins = (volatile uint8_t *)ml_io_map(B2L_SOC_GPIO_PERIC1_PA, 0x1000);
-    if (!bus.pins) return;
-    b2l_pin_log(bus.pins, 0xC0, 6, "TORCH gpg3-6 flash");
-    b2l_pin_log(bus.pins, 0x40, 0, "TORCH gpp6 bus");
-    bus.off[0] = bus.off[1] = 0x40; bus.pin[0] = 0; bus.pin[1] = 1;
-    bus.regs = b2l_torch_regs; bus.count = TORCH_COUNT;
-    uint16_t v[TORCH_COUNT];
-    unsigned at;
-    int err = b2l_batt_round(&bus, v, &at);
-    if (err != BATT_OK) {
-        b2l_diag_record("B2L TORCH: S2MPB02 read %u failed (%s), gpp6 con=%x dat=%x\n", at, err == BATT_STUCK ? "bus held" : "no ack",
-            b2l_batt_rd(bus.pins, 0x40), b2l_batt_rd(bus.pins, 0x44));
-        return;
-    }
-    b2l_torch_test(&bus, v);
-    b2l_diag_record("B2L TORCH: S2MPB02 id=%02x st1=%02x ctrl=%02x | 0x12..0x1d: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-        v[TORCH_ID], v[TORCH_ST1], v[TORCH_CTRL], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
-}
-
-/* B1L-0357: the MAX77705 bus is shared by the battery thread and the vibrator's: one at a time. */
-static struct b2l_batt_bus b2l_max_bus;
-static IOLock *b2l_max_lock;
-static volatile bool b2l_max_dead;                       /* the battery thread gave the bus up: nobody uses it */
-static void b2l_haptic_start(void);                     /* B2LHaptic.h */
-static void b2l_usb_probe(void);                        /* B2LUsb.h, B1L-0374 */
-
-/* B1L-0439: macOS boots cut by the PMIC (SMPL after UVLOB, battery at 2 %): battery and GPU side by side, every
- * second for the first 5 minutes, each line pushed to the SYSTEM log at once. shortcut: diagnostic, remove when done. */
-extern "C" int hakios_mali_second(uint64_t *, uint32_t *, uint64_t *, uint32_t *, uint32_t *, int32_t *);
-extern "C" void b2l_log_kick(void);
-
-static void b2l_batt_thread(void *, wait_result_t)
+/* B1L-0357/B1L-0374: the vibrator and USB probe used to share the old GPIO
+ * battery thread; they now run off the HSI2C bus this driver owns, with the
+ * same 20 s delay the old thread had (5 s under macOS). */
+extern "C" void b2l_haptic_start(void);
+extern "C" void b2l_usb_probe(void);
+static void b2l_batt_peripherals(void *, wait_result_t)
 {
 #if XNU_TARGET_OS_OSX
-    IOSleep(5000);      /* B1L-0439: the macOS boots are cut ~10 s after user space starts: read the battery before */
+	IOSleep(5000);
 #else
-    IOSleep(20000);                                      /* never on the boot path */
+	IOSleep(20000);
 #endif
-    struct b2l_batt_bus &bus = b2l_max_bus;
-    b2l_max_lock = IOLockAlloc();
-    bus.pins = (volatile uint8_t *)ml_io_map(0x15C30000, 0x1000);
-    bus.off[0] = B2L_BATT_SCL; bus.off[1] = B2L_BATT_SDA; bus.pin[0] = bus.pin[1] = 0;
-    bus.regs = b2l_batt_regs; bus.count = BATT_COUNT;
-    if (!bus.pins) {
-        b2l_diag_record("B2L BATT: pin map failed, off\n");
-        thread_terminate(current_thread());
-        return;
-    }
-    b2l_diag_record("B2L BATT: start (read only) gpm12 con=%x dat=%x pud=%x | gpm13 con=%x dat=%x pud=%x\n",
-        b2l_batt_rd(bus.pins, B2L_BATT_SCL), b2l_batt_rd(bus.pins, B2L_BATT_SCL + 4), b2l_batt_rd(bus.pins, B2L_BATT_SCL + 8),
-        b2l_batt_rd(bus.pins, B2L_BATT_SDA), b2l_batt_rd(bus.pins, B2L_BATT_SDA + 4), b2l_batt_rd(bus.pins, B2L_BATT_SDA + 8));
-    b2l_torch_vib_probe();
-    if (b2l_max_lock) b2l_haptic_start();
-    b2l_usb_probe();
-    unsigned failures = 0, good = 0, quiet = 0, last = ~0u;
-    for (;;) {
-        uint16_t v[BATT_COUNT];
-        unsigned at;
-        uint64_t t0 = mach_absolute_time(), ns = 0;
-        if (b2l_max_lock) IOLockLock(b2l_max_lock);
-        int err = b2l_batt_round(&bus, v, &at);
-        if (b2l_max_lock) IOLockUnlock(b2l_max_lock);
-        absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-        if (err != BATT_OK) {
-            ++failures;
-            b2l_diag_record("B2L BATT: read %u failed (%s), attempt %u, scl=%x/%x sda=%x/%x\n", at,
-                err == BATT_STUCK ? "bus held" : "no ack", failures,
-                b2l_batt_rd(bus.pins, B2L_BATT_SCL), b2l_batt_rd(bus.pins, B2L_BATT_SCL + 4),
-                b2l_batt_rd(bus.pins, B2L_BATT_SDA), b2l_batt_rd(bus.pins, B2L_BATT_SDA + 4));
-            if (err == BATT_STUCK || failures >= 3) { b2l_max_dead = true; break; }
-        } else {
-            failures = 0;
-            if (b2l_batt_sane(v)) b2l_batt_publish(v);
-            /* the percent, the cable and the charge state */
-            unsigned key = (b2l_batt_centi(v[BATT_SOC]) / 100) << 16 | (v[BATT_INT_OK] & 0x60u) << 4 | (v[BATT_DTLS1] & 0xfu);
-            if (good < 3 || key != last || ++quiet >= 40) {  /* else every 10 minutes */
-                if (good < 3) ++good;
-                quiet = 0;
-                last = key;
-                b2l_diag_record("B2L BATT: %s soc=%u.%02u%% %umV now=%dmA avg=%dmA cap=%u full=%u nom=%umAh usb=%u wireless=%u state=%x | "
-                    "id=%02x rev=%02x status=%04x vcell=%04x int_ok=%02x dtls=%02x/%02x %lluus | motor main1=%02x mcfg=%02x/%02x\n",
-                    b2l_batt_sane(v) ? "ok" : "INVALID", b2l_batt_centi(v[BATT_SOC]) / 100, b2l_batt_centi(v[BATT_SOC]) % 100,
-                    b2l_batt_mv(v[BATT_VCELL]), b2l_batt_ma(v[BATT_CURRENT]), b2l_batt_ma(v[BATT_AVG]),
-                    v[BATT_REPCAP], v[BATT_FULLREP], v[BATT_FULLNOM], (v[BATT_INT_OK] >> 6) & 1, (v[BATT_INT_OK] >> 5) & 1,
-                    v[BATT_DTLS1] & 0xf, v[BATT_ID], v[BATT_REV], v[BATT_STATUS], v[BATT_VCELL], v[BATT_INT_OK],
-                    v[BATT_DTLS0], v[BATT_DTLS1], (unsigned long long)(ns / 1000),
-                    v[BATT_MAIN1], v[BATT_MCONFIG], v[BATT_MCONFIG2]);
-            }
-        }
-        uint64_t up = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time(), &up);
-        if (up < 300ull * NSEC_PER_SEC) {
-            if (err == BATT_OK) {
-                uint64_t busy = 0, queued = 0; uint32_t jobs = 0, mhz = 0, sw = 0; int32_t mc = 0;
-                int g = hakios_mali_second(&busy, &jobs, &queued, &mhz, &sw, &mc);
-                b2l_diag_record("B2L PWR %llus: %umV %dmA soc=%u%% | gpu=%d busy=%llums jobs=%u mhz=%u g3d=%d.%dC\n",
-                    up / NSEC_PER_SEC, b2l_batt_mv(v[BATT_VCELL]), b2l_batt_ma(v[BATT_CURRENT]),
-                    b2l_batt_centi(v[BATT_SOC]) / 100, g, busy / 1000000, jobs, mhz, mc / 1000, (mc % 1000) / 100);
-                b2l_log_kick();
-            }
-            IOSleep(1000);
-        } else {
-            IOSleep(15000);
-        }
-    }
-    b2l_diag_record("B2L BATT: off until the next start\n");
-    thread_terminate(current_thread());
+	b2l_haptic_start();
+	b2l_usb_probe();
+	thread_terminate(current_thread());
 }
 
-static void b2l_battery_probe(void)
+class B2LBattery;
+static B2LBattery *b2l_battery_active;
+
+class B2LBattery : public IOPMPowerSource {
+	OSDeclareDefaultStructors(B2LBattery);
+
+	IOMemoryDescriptor *fDesc;
+	IOMemoryMap        *fMap;
+	volatile uint8_t   *fI2c;
+	IOWorkLoop         *fLoop;
+	IOTimerEventSource *fTimer;
+	unsigned            fFailures, fLogs, fLastPercent, fUpdates;
+	uint32_t            fLastChg;
+	bool                fPublished, fLastExternal;
+	IOMemoryMap        *fAdcMap;
+	volatile uint32_t  *fAdc;
+	IOLock             *fBusLock;
+	int                 fTemp[3];      /* 0.1 C: battery, charger, USB port */
+	int                 fRaw[3];
+	struct b2l_charge_gate fGate;
+	bool                fGateLogged, fGateWas, fKickOn;
+	unsigned            fKicks, fKickFails, fExpiredSeen;
+	/* build 32: input / charge current (B2LBatteryTemp.h b2l_charge_limits) */
+	bool                fLimOn, fLimOff, fBootSaved;
+	uint8_t             fBoot02, fBoot09;
+	unsigned            fLimIn, fLimLogs;
+
+	bool writeCheck(uint8_t reg, uint8_t value)
+	{
+		uint8_t back = 0;
+		return writeReg(B2L_BAT_CHG, reg, value) && readRegs(B2L_BAT_CHG, reg, &back, 1) && back == value;
+	}
+
+	/* S-Boot's values without a wall charger / charging host or outside 15..41 C, 1500 / 1000 mA with one. Every
+	 * write is read back; a mismatch puts S-Boot's values back and switches this off until the next boot. */
+	void applyLimits(bool external, bool allowed)
+	{
+		if (!fLimOn || fLimOff) return;
+		if (!fBootSaved) {
+			if (!readRegs(B2L_BAT_CHG, 0xB9, &fBoot02, 1) || !readRegs(B2L_BAT_CHG, 0xC0, &fBoot09, 1)) return;
+			fBootSaved = true;
+			IOLog("B2L BATTERY: S-Boot's limits CNFG_02 0x%x (%u mA charge), CNFG_09 0x%x (%u mA in)\n", fBoot02,
+			    (fBoot02 & 0x3fu) * 50u, fBoot09, ((fBoot09 & 0x7fu) + 1u) * 25u);
+		}
+		uint8_t bc = 0;
+		if (external && !readRegs(0x25, 0x08, &bc, 1)) bc = 0;   /* USB-C firmware BC_STATUS */
+		unsigned in = 0, cc = 0;
+		b2l_charge_limits(bc, fTemp[0], allowed, fGate.chg_hot, &in, &cc);
+		if (in == fLimIn) return;
+		uint8_t old02 = fBoot02, old09 = fBoot09;
+		if (in) {
+			readRegs(B2L_BAT_CHG, 0xB9, &old02, 1);
+			readRegs(B2L_BAT_CHG, 0xC0, &old09, 1);
+		}
+		uint8_t w02 = in ? b2l_chg_cnfg02(old02, cc) : fBoot02, w09 = in ? b2l_chg_cnfg09(old09, in) : fBoot09;
+		bool ok = writeCheck(0xB9, w02) && writeCheck(0xC0, w09);
+		if (!ok) {
+			fLimOff = true;
+			writeReg(B2L_BAT_CHG, 0xB9, fBoot02);
+			writeReg(B2L_BAT_CHG, 0xC0, fBoot09);
+			in = 0;
+		}
+		fLimIn = in;
+		if (fLimLogs++ < 40) {
+			IOLog("B2L BATTERY: limits %s: in %u mA, charge %u mA (bc 0x%x, battery %d dC) CNFG_02 0x%x CNFG_09 0x%x\n",
+			    !ok ? "WRITE NOT READ BACK, S-Boot's again, off" : in ? "raised" : "S-Boot's", in ? in : ((fBoot09 & 0x7fu) + 1u) * 25u,
+			    in ? cc : (fBoot02 & 0x3fu) * 50u, bc, fTemp[0], w02, w09);
+		}
+	}
+
+	/* Exynos ADC v3, one polled conversion; -1 when it does not finish in 2 ms. */
+	int adcRead(unsigned ch)
+	{
+		if (!fAdc) return -1;
+		fAdc[1] = 0x60u | (ch & 0xfu);   /* CON2: C_TIME(6), channel */
+		__asm__ volatile ("dsb sy" ::: "memory");
+		fAdc[0] = 0x3u;                  /* CON1: non-reset, start */
+		__asm__ volatile ("dsb sy" ::: "memory");
+		for (int i = 0; i < 200; i++) {
+			uint32_t d = fAdc[2];
+			if ((d & 0x80000000u) && i > 0) return (int)(d & 0xfffu);
+			IODelay(10);
+		}
+		return -1;
+	}
+
+	/* The ADC's clock first (gated: opened, as clk_prepare_enable would), then Samsung's v3 init. */
+	bool adcSetup()
+	{
+		IOMemoryDescriptor *cd = IOMemoryDescriptor::withPhysicalAddress(B2L_BAT_CMGP_PA, 0x4000, kIODirectionInOut);
+		IOMemoryMap *cm = cd ? cd->map(kIOMapInhibitCache) : NULL;
+		uint32_t gate = 0xffffffffu, gate2 = 0, qch = 0;
+		if (cm) {
+			volatile uint32_t *g = (volatile uint32_t *)(cm->getVirtualAddress() + B2L_BAT_ADC_GATE);
+			gate = *g;
+			qch = *(volatile uint32_t *)(cm->getVirtualAddress() + B2L_BAT_ADC_QCH);
+			if ((gate & (1u << 20)) && !(gate & (1u << 21))) {   /* manual and off */
+				*g = gate | (1u << 21);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				IODelay(5);
+			}
+			gate2 = *g;
+		}
+		OSSafeReleaseNULL(cm);
+		OSSafeReleaseNULL(cd);
+		bool clockOn = !(gate2 & (1u << 20)) || (gate2 & (1u << 21));   /* automatic gating, or manual and on */
+		IOLog("B2L BATTERY: ADC clock gate 0x%x -> 0x%x (%s), qch 0x%x\n", gate, gate2,
+		    gate == 0xffffffffu ? "CMU_CMGP not mapped" : clockOn ? "open" : "STILL CLOSED", qch);
+		if (gate == 0xffffffffu || !clockOn) return false;
+		IOMemoryDescriptor *ad = IOMemoryDescriptor::withPhysicalAddress(B2L_BAT_ADC_PA, 0x1000, kIODirectionInOut);
+		fAdcMap = ad ? ad->map(kIOMapInhibitCache) : NULL;
+		OSSafeReleaseNULL(ad);
+		fAdc = fAdcMap ? (volatile uint32_t *)fAdcMap->getVirtualAddress() : NULL;
+		if (!fAdc) return false;
+		fAdc[0] = 0x4u;                  /* CON1: soft reset */
+		__asm__ volatile ("dsb sy" ::: "memory");
+		fAdc[0] = 0x2u;                  /* out of it */
+		fAdc[1] = 0x60u;                 /* CON2: C_TIME(6) */
+		fAdc[4] = 0;                     /* INT_EN: polled */
+		__asm__ volatile ("dsb sy" ::: "memory");
+		return true;
+	}
+
+	void readTemps()
+	{
+		static const unsigned ch[3] = { 4, 3, 1 };
+		static const uint16_t *const tab[3] = { b2l_temp_bat_adc, b2l_temp_chg_adc, b2l_temp_usb_adc };
+		for (unsigned i = 0; i < 3; i++) {
+			fRaw[i] = adcRead(ch[i]);
+			fTemp[i] = b2l_temp_from_adc(fRaw[i], tab[i]);
+		}
+	}
+
+	bool writeReg(uint8_t addr, uint8_t reg, uint8_t value)
+	{
+		uint8_t b[2] = { reg, value };
+		if (fBusLock) IOLockLock(fBusLock);
+		resetController();
+		bool ok = message(addr, b, 2, false);
+		if (fBusLock) IOLockUnlock(fBusLock);
+		return ok;
+	}
+
+	/* Samsung's max77705_chg_set_wdtmr_kick. */
+	void kickWatchdog(unsigned state)
+	{
+		uint8_t c6 = 0, after = 0;
+		if (state == 0xB && fExpiredSeen++ < 3) IOLog("B2L BATTERY: charger watchdog had run out (CHG_DTLS 0xB)\n");
+		if (!readRegs(B2L_BAT_CHG, B2L_BAT_CNFG_06, &c6, 1)) { fKickFails++; return; }
+		uint8_t want = (uint8_t)((c6 & ~0x03u) | 0x01u);
+		if (!writeReg(B2L_BAT_CHG, B2L_BAT_CNFG_06, want)) { fKickFails++; return; }
+		if (fKicks++ == 0) {
+			readRegs(B2L_BAT_CHG, B2L_BAT_CNFG_06, &after, 1);
+			IOLog("B2L BATTERY: charger watchdog kicked: CNFG_06 0x%x -> wrote 0x%x, reads 0x%x\n", c6, want, after);
+		}
+	}
+
+	static uint64_t uptimeUS() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000; }
+	uint32_t r(unsigned off) { uint32_t v = *(volatile uint32_t *)(fI2c + off); __asm__ volatile ("dmb oshld" ::: "memory"); return v; }
+	void w(unsigned off, uint32_t v) { *(volatile uint32_t *)(fI2c + off) = v; __asm__ volatile ("dsb oshst" ::: "memory"); }
+	void quiesce() { w(0x20, 0); w(0x24, r(0x24)); w(0x44, r(0x44) & ~(1u << 31)); w(0, r(0) & ~0xc0u); }
+	void resetController() { w(0, r(0) | (1u << 31)); w(0, r(0) & ~(1u << 31)); w(0, 8); w(8, 0x00ffffff); w(0x40, r(0x40) | (1u << 31)); }
+
+	/* B2LInput::message() with the slave address as a parameter and a 20 ms budget. */
+	bool message(uint8_t addr, uint8_t *buf, unsigned n, bool read)
+	{
+		const uint64_t begin = uptimeUS(), budgetUS = 20000;
+		w(0x48, r(0x48) & ~(1u << 31));
+		unsigned level = n < 8 ? n : 8;
+		w(4, 3u | (level << 4) | (level << 16));
+		w(0, (r(0) & ~0xc0u) | 8u | (read ? 0x40u : 0x80u));
+		w(0x40, r(0x40) | (1u << 31));
+		w(0x70, (r(0x70) & ~0xff0fffffu) | ((uint32_t)addr << 10));
+		w(0x24, r(0x24)); w(0x20, 0x80);
+		w(0x44, (r(0x44) & ~0x8003ffffu) | 0x80020000u | (read ? 0x10000u : 0) | n);
+		unsigned at = 0;
+		while (uptimeUS() - begin < budgetUS) {
+			unsigned before = at;
+			while (at < n && uptimeUS() - begin < budgetUS) {
+				uint32_t fifo = r(0x30);
+				if (read) {
+					if (fifo & (1u << 24)) break;
+					buf[at++] = (uint8_t)r(0x38);
+				} else {
+					if ((fifo & 0x7f) >= 16) break;
+					w(0x34, buf[at++]);
+				}
+			}
+			if (at == n && (r(0x24) & 0x80) && (read || (r(0x30) & 0x100))) { quiesce(); return true; }
+			if (at == before || at == n) IODelay(1);
+		}
+		if (at == n && (r(0x24) & 0x80) && (read || (r(0x30) & 0x100))) { quiesce(); return true; }
+		if (fLogs < 6) {
+			fLogs++;
+			IOLog("B2L BATTERY: i2c addr=0x%x read=%d %u/%u bytes ctrl=0x%x int=0x%x err=0x%x trans=0x%x fifo=0x%x\n",
+			    addr, read, at, n, r(0), r(0x24), r(0x2c), r(0x50), r(0x30));
+		}
+		resetController(); quiesce();
+		return false;
+	}
+
+	bool readRegs(uint8_t addr, uint8_t reg, uint8_t *out, unsigned n)
+	{
+		if (fBusLock) IOLockLock(fBusLock);
+		resetController();
+		bool ok = message(addr, &reg, 1, false) && message(addr, out, n, true);
+		if (fBusLock) IOLockUnlock(fBusLock);
+		return ok;
+	}
+	bool read16(uint8_t reg, uint16_t *v)
+	{
+		uint8_t b[2];
+		if (!readRegs(B2L_BAT_FG, reg, b, 2)) return false;
+		*v = (uint16_t)(b[0] | (b[1] << 8));   /* MAX77705 FG: low byte first */
+		return true;
+	}
+
+	void setNumber(const char *key, long long value)
+	{
+		const OSSymbol *k = OSSymbol::withCString(key);
+		OSNumber *n = OSNumber::withNumber((unsigned long long)value, 64);
+		if (k && n) setPSProperty(k, n);
+		OSSafeReleaseNULL(n);
+		if (k) k->release();
+	}
+	void setFlag(const char *key, bool value)
+	{
+		const OSSymbol *k = OSSymbol::withCString(key);
+		if (k) { setPSProperty(k, value ? kOSBooleanTrue : kOSBooleanFalse); k->release(); }
+	}
+
+	void update()
+	{
+		uint16_t soc = 0, vcell = 0, current = 0, repcap = 0, fullcap = 0;
+		if (!read16(0x06, &soc) || !read16(0x09, &vcell)) {
+			if (++fFailures <= 3) IOLog("B2L BATTERY: fuel gauge not answering (%u)\n", fFailures);
+			return;
+		}
+		bool haveCurrent = read16(0x0A, &current);
+		bool haveCap = read16(0x05, &repcap) && read16(0x10, &fullcap);
+		/* As Samsung's max77705_charger.c: ONLINE = CHG_INT_OK WCIN_OK (0x20) or CHGIN_OK (0x40); DETAILS_00 bits 6-5
+		 * CHGIN_DTLS = 3 is a valid VBUS; DETAILS_01 low nibble CHG_DTLS: 0-2 charging, 3-4 full, 5-7 not charging,
+		 * 8/A/B discharging. */
+		uint8_t intok = 0, dtls0 = 0, dtls = 0;
+		bool haveChg = readRegs(B2L_BAT_CHG, 0xB2, &intok, 1) && readRegs(B2L_BAT_CHG, 0xB3, &dtls0, 1) &&
+		    readRegs(B2L_BAT_CHG, 0xB4, &dtls, 1);
+
+		unsigned percent = (soc + 128u) >> 8;
+		if (percent > 100) percent = 100;
+		unsigned mV = (unsigned)vcell * 625u / 8000u;
+		int mA = haveCurrent ? (int)(int16_t)current * 5 / 16 : 0;
+		bool external = haveChg ? ((intok & 0x60) != 0 || ((dtls0 >> 5) & 3) == 3) : mA > 20;
+		unsigned state = dtls & 0x0f;
+
+		/* S10e build 30: temperatures, then the charge permission and the watchdog kick. */
+		readTemps();
+		bool allowed = b2l_charge_allowed(&fGate, fTemp[0], fTemp[1], fTemp[2]);
+		if (!fGateLogged || allowed != fGateWas) {
+			fGateLogged = true;
+			fGateWas = allowed;
+			IOLog("B2L BATTERY: charging %s (battery %d, charger %d, USB %d in 0.1 C; adc %d %d %d)%s%s\n",
+			    allowed ? "allowed" : "NOT allowed", fTemp[0], fTemp[1], fTemp[2], fRaw[0], fRaw[1], fRaw[2],
+			    allowed ? "" : ": ", allowed ? "" : fGate.why);
+		}
+		if (fKickOn && haveChg && external && allowed) kickWatchdog(state);
+		if (fKickOn && haveChg) applyLimits(external, allowed);
+		bool charging = external && (haveChg ? state <= 2 : mA > 0);
+		bool full = external && ((haveChg && (state == 3 || state == 4)) || percent >= 100);
+
+		setBatteryInstalled(true);
+		setExternalConnected(external);
+		setExternalChargeCapable(external);
+		setIsCharging(charging);
+		setFlag(kIOPMFullyChargedKey, full);
+		setMaxCapacity(100);
+		setCurrentCapacity(percent);
+		setAtWarnLevel(percent <= 10);
+		setAtCriticalLevel(percent <= 5);
+		setVoltage(mV);
+		setAmperage(mA);
+		setTimeRemaining(0);
+		setNumber(kIOPMPSDesignCapacityKey, B2L_BAT_DESIGN_MAH);
+		if (fTemp[0] != B2L_TEMP_UNKNOWN) setNumber("Temperature", (long long)fTemp[0] * 10);   /* 0.01 C, as AppleSmartBattery */
+		setNumber("AppleRawBatteryVoltage", mV);
+		setNumber("InstantAmperage", mA);
+		if (haveCap) {
+			setNumber("AppleRawCurrentCapacity", repcap);
+			setNumber("AppleRawMaxCapacity", fullcap);
+			setNumber("NominalChargeCapacity", fullcap);
+		}
+		updateStatus();
+
+		if (!fPublished) {
+			fPublished = true;
+			registerService();
+		}
+		/* S10e build 18, read only: the charger's settings as the bootloader left them (CHG_DETAILS_02 0xB5 to
+		 * CHG_CNFG_12 0xC3 in Samsung's max77705-private.h; CNFG_02 holds the charge current, CNFG_09 the CHGIN input
+		 * current limit), at the first poll and whenever a charger comes or goes. Charging was ~4 W on USB (build 16):
+		 * these values say whether a limit or the source is the cause, before anything is written. */
+		if (haveChg && (fUpdates == 0 || external != fLastExternal)) {
+			uint8_t cfg[15];
+			bool all = true;
+			for (unsigned i = 0; i < sizeof(cfg) && all; i++) all = readRegs(B2L_BAT_CHG, (uint8_t)(0xB5 + i), &cfg[i], 1);
+			if (all)
+				IOLog("B2L BATTERY: charger regs (external=%d) dtls02=0x%x dtls03=0x%x cnfg00..12 = %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+				    external, cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], cfg[6], cfg[7], cfg[8], cfg[9], cfg[10], cfg[11],
+				    cfg[12], cfg[13], cfg[14]);
+			fLastExternal = external;
+		}
+		/* One line when the level or the charger state changes (the first two always), not every poll. */
+		uint32_t chgState = (uint32_t)intok << 16 | (uint32_t)dtls0 << 8 | dtls;
+		if (percent != fLastPercent || chgState != fLastChg || fUpdates < 2 || fUpdates % 30 == 0) {
+			fLastPercent = percent;
+			fLastChg = chgState;
+			IOLog("B2L BATTERY: %u %% %u mV %d mA cap %u/%u mAh external=%d charging=%d full=%d (int_ok=0x%x dtls00=0x%x dtls01=0x%x chg=%d) "
+			    "temp %d/%d/%d dC kicks %u failed %u\n",
+			    percent, mV, mA, repcap, fullcap, external, charging, full, intok, dtls0, dtls, haveChg, fTemp[0], fTemp[1],
+			    fTemp[2], fKicks, fKickFails);
+		}
+		fUpdates++;
+	}
+
+	/* exynos-usi-v2 + i2c-exynos5 exynos5_i2c_set_timing() (fast mode). Returns false when the block does not take
+	 * the values (clock gated). */
+	bool setupBus()
+	{
+		IOMemoryDescriptor *sd = IOMemoryDescriptor::withPhysicalAddress(B2L_BAT_SYSREG_PA, 4096, kIODirectionInOut);
+		IOMemoryMap *sm = sd ? sd->map(kIOMapInhibitCache) : NULL;
+		uint32_t mode = 0xffffffffu;
+		if (sm) {
+			volatile uint32_t *m = (volatile uint32_t *)(sm->getVirtualAddress() + B2L_BAT_USI_MODE);
+			mode = *m;
+			if ((mode & 7u) != B2L_USI_V2_I2C) {
+				*m = (mode & ~7u) | B2L_USI_V2_I2C;
+				__asm__ volatile ("dsb sy" ::: "memory");
+			}
+		}
+		OSSafeReleaseNULL(sm);
+		OSSafeReleaseNULL(sd);
+		/* SCL and SDA to the I2C function, pulls off, as pinctrl "hsi2c45-bus" does. Only pin 0 of each bank. */
+		uint32_t pins[4] = { 0, 0, 0, 0 };
+		IOMemoryDescriptor *pd = IOMemoryDescriptor::withPhysicalAddress(B2L_BAT_PINCTRL_PA, 4096, kIODirectionInOut);
+		IOMemoryMap *pm = pd ? pd->map(kIOMapInhibitCache) : NULL;
+		if (pm) {
+			const uint32_t banks[2] = { B2L_BAT_PIN_SCL, B2L_BAT_PIN_SDA };
+			for (unsigned i = 0; i < 2; i++) {
+				volatile uint32_t *con = (volatile uint32_t *)(pm->getVirtualAddress() + banks[i]);
+				volatile uint32_t *pud = (volatile uint32_t *)(pm->getVirtualAddress() + banks[i] + 0x8);
+				pins[2 * i] = *con;
+				pins[2 * i + 1] = *pud;
+				*con = (*con & ~0xfu) | B2L_BAT_PIN_FUNC;
+				*pud = *pud & ~0xfu;
+			}
+			__asm__ volatile ("dsb sy" ::: "memory");
+			IOLog("B2L BATTERY: pins scl con 0x%x pud 0x%x, sda con 0x%x pud 0x%x -> function %u, no pull\n",
+			    pins[0], pins[1], pins[2], pins[3], B2L_BAT_PIN_FUNC);
+		}
+		OSSafeReleaseNULL(pm);
+		OSSafeReleaseNULL(pd);
+		uint32_t con = r(0xC4), opt = r(0xC8);
+		w(0xC4, con & ~1u);                     /* USI_RESET is active high */
+		IODelay(1);
+		w(0xC8, (opt & ~(1u << 1)) | (1u << 2)); /* CLKREQ_ON off, CLKSTOP_ON on */
+		uint32_t ftl = (r(0x40) >> 16) & 7u;
+		uint32_t temp = B2L_BAT_IPCLK_HZ / B2L_BAT_BUS_HZ - 8u - 2u * ftl;
+		uint32_t div = temp / 512u, cycle = temp / (div + 1u) - 2u, l = cycle / 2u, h = cycle / 2u;
+		if (!r(0x60) || !r(0x64)) {
+			w(0x60, l << 24 | l << 16 | l << 8);              /* FS1: start su/hd, stop su */
+			w(0x64, (l / 2u) << 24 | l << 8 | h);             /* FS2: data su, scl low/high */
+			w(0x68, div << 16 | cycle);                       /* FS3: divider, sr release */
+			w(0x6C, l / 2u);                                  /* SLA: data hold */
+		}
+		IOLog("B2L BATTERY: bus setup usi_mode 0x%x->0x%x usi_con 0x%x->0x%x opt 0x%x->0x%x fs 0x%x 0x%x 0x%x sla 0x%x\n",
+		    mode, (mode & ~7u) | B2L_USI_V2_I2C, con, r(0xC4), opt, r(0xC8), r(0x60), r(0x64), r(0x68), r(0x6C));
+		return r(0x60) && r(0x64);
+	}
+
+	static void tick(OSObject *owner, IOTimerEventSource *sender)
+	{
+		B2LBattery *self = (B2LBattery *)owner;
+		self->update();
+		sender->setTimeoutMS(B2L_BAT_PERIOD_MS);
+	}
+
+public:
+	/* Shared HSI2C register access for the haptic driver (MAX77705 motor registers); the
+	 * battery timer, the charger writes and the haptic thread take fBusLock per transaction. */
+	bool regRead(uint8_t addr, uint8_t reg, uint8_t *out, unsigned n) { return readRegs(addr, reg, out, n); }
+	bool regWrite(uint8_t addr, uint8_t reg, uint8_t value) { return writeReg(addr, reg, value); }
+
+	bool start(IOService *provider) APPLE_KEXT_OVERRIDE
+	{
+		if (!IOPMPowerSource::start(provider)) return false;
+		fDesc = IOMemoryDescriptor::withPhysicalAddress(B2L_BAT_I2C_PA, 4096, kIODirectionInOut);
+		fMap = fDesc ? fDesc->map(kIOMapInhibitCache) : NULL;
+		fI2c = fMap ? (volatile uint8_t *)fMap->getVirtualAddress() : NULL;
+		/* Bus timings: the bootloader's if it left any, else our own (setupBus). Clocks are never touched. */
+		if (!fI2c || !setupBus()) {
+			IOLog("B2L BATTERY: hsi2c@15d60000 %s, no battery\n", fI2c ? "does not take timings (clock off?)" : "not mapped");
+			return false;
+		}
+		fBusLock = IOLockAlloc();
+		if (!fBusLock) {
+			IOLog("B2L BATTERY: no bus lock\n");
+			return false;
+		}
+		fLoop = IOWorkLoop::workLoop();
+		fTimer = fLoop ? IOTimerEventSource::timerEventSource(this, &B2LBattery::tick) : NULL;
+		if (!fTimer || fLoop->addEventSource(fTimer) != kIOReturnSuccess) {
+			IOLog("B2L BATTERY: no timer\n");
+			return false;
+		}
+		setProperty("built-in", kOSBooleanTrue);
+		fTemp[0] = fTemp[1] = fTemp[2] = B2L_TEMP_UNKNOWN;
+		fRaw[0] = fRaw[1] = fRaw[2] = -1;
+		fGate.allowed = 0;
+		fGate.why = "";
+		fGate.chg_hot = 0;
+		uint32_t kick = 1;
+		PE_parse_boot_argn("b2l_chg_wdt", &kick, sizeof(kick));
+		bool adc = adcSetup();
+		fKickOn = kick && adc;   /* no thermistors: no kick, the charger stays stopped as before */
+		uint32_t ilim = 1;
+		PE_parse_boot_argn("b2l_chg_ilim", &ilim, sizeof(ilim));
+		fLimOn = ilim != 0;
+		IOLog("B2L BATTERY: thermistors %s, charger watchdog kick %s\n", adc ? "on the ADC" : "UNAVAILABLE",
+		    fKickOn ? "on (within the temperature limits)" : kick ? "off (no thermistors)" : "off (b2l_chg_wdt=0)");
+		b2l_battery_active = this;
+		fTimer->setTimeoutMS(3000);
+		thread_t th = THREAD_NULL;
+		if (kernel_thread_start(b2l_batt_peripherals, NULL, &th) == KERN_SUCCESS) thread_deallocate(th);
+		else IOLog("B2L BATTERY: peripheral thread start failed\n");
+		IOLog("B2L BATTERY: MAX77705 fuel gauge on hsi2c@15d60000, polled every %u s\n", B2L_BAT_PERIOD_MS / 1000);
+		return true;
+	}
+
+	void free() APPLE_KEXT_OVERRIDE
+	{
+		if (fTimer) {
+			fTimer->cancelTimeout();
+			if (fLoop) fLoop->removeEventSource(fTimer);
+		}
+		OSSafeReleaseNULL(fTimer);
+		OSSafeReleaseNULL(fLoop);
+		OSSafeReleaseNULL(fMap);
+		OSSafeReleaseNULL(fDesc);
+		OSSafeReleaseNULL(fAdcMap);
+		if (b2l_battery_active == this) b2l_battery_active = NULL;
+		if (fBusLock) { IOLockFree(fBusLock); fBusLock = NULL; }
+		IOPMPowerSource::free();
+	}
+};
+OSDefineMetaClassAndStructors(B2LBattery, IOPMPowerSource);
+
+/* Shared MAX77705 HSI2C access for B2LHaptic.h (motor registers 0x66); the battery timer, charger
+ * writes and haptic thread each lock fBusLock per transaction inside readRegs/writeReg. */
+extern "C" bool
+b2l_batt_reg_read(uint8_t addr, uint8_t reg, uint8_t *out, unsigned n)
 {
-    uint32_t on = 1;
-    PE_parse_boot_argn("b2l_batt", &on, sizeof(on));
-    if (!on) return;
-    thread_t th = THREAD_NULL;
-    if (kernel_thread_start(b2l_batt_thread, nullptr, &th) == KERN_SUCCESS) thread_deallocate(th);
-    else b2l_diag_record("B2L BATT: thread start failed\n");
+	return b2l_battery_active != NULL && b2l_battery_active->regRead(addr, reg, out, n);
 }
+
+extern "C" bool
+b2l_batt_reg_write(uint8_t addr, uint8_t reg, uint8_t value)
+{
+	return b2l_battery_active != NULL && b2l_battery_active->regWrite(addr, reg, value);
+}
+
 #endif
