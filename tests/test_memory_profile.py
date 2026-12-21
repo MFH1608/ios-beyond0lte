@@ -28,6 +28,8 @@ class Tests(unittest.TestCase):
         self.assertIn('"B2L DT el2_earlymem", 0x97E000000ULL, 0x2000000ULL',result)
         self.assertIn('"B2L DT mm_debug", 0x91200000ULL, 0x1000ULL',result)
         self.assertIn('"B2L absent DDR", 0xE0000000ULL, 0x1900000ULL',result)
+        self.assertIn('"B2L absent DDR", 0x980000000ULL, 0x80000000ULL',result)
+        self.assertNotIn('"B2L DT el2_earlymem", 0x9FD800000ULL',result)
         self.assertIn('"Samsung U-H EL2"',result)
     def test_real_external_source_if_supplied(self):
         source=os.environ.get('B2L_EXTERNAL_MEMORY_MAP')

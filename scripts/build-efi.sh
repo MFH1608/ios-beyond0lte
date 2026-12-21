@@ -39,8 +39,17 @@ cat > "$WORKSPACE/B2LXnuPkg/XnuLoader/BoardIdentity.h" <<EOF
 #define B2L_BOARD_PRODUCT "$board_product"
 #endif
 EOF
-# Optional board display profile for the loader, e.g. B2L_FB_LOGICAL=880x1912 B2L_DISPLAY_SCALE=2.
+# Board RAM ceiling and display profile from the same table; B2L_FB_LOGICAL /
+# B2L_DISPLAY_SCALE set by hand win. The defaults are the S10e 880x1912 @2x
+# canvas; beyond2lte keeps the 1:1 panel at scale 3.
 display_options=()
+board_profile="$("$PYTHON_COMMAND" "$repo_root/scripts/b2l_board.py" shell)" || exit 1
+board_value() { sed -n "s/^$1=//p" <<<"$board_profile"; }
+display_options+=(-D "B2L_RAM_ALLOW_END=$(board_value B2L_RAM_ALLOW_END)")
+: "${B2L_FB_LOGICAL:=$(board_value B2L_FB_LOGICAL)}"
+: "${B2L_DISPLAY_SCALE:=$(board_value B2L_DISPLAY_SCALE)}"
+echo "board $B2L_BOARD: RAM end $(board_value B2L_RAM_ALLOW_END), display ${B2L_FB_LOGICAL:-1:1} @${B2L_DISPLAY_SCALE}x" >&2
+# Optional board display profile for the loader, e.g. B2L_FB_LOGICAL=880x1912 B2L_DISPLAY_SCALE=2.
 if [[ -n "${B2L_FB_LOGICAL:-}" ]]; then
   [[ "$B2L_FB_LOGICAL" =~ ^([0-9]+)x([0-9]+)$ ]] || { echo "B2L_FB_LOGICAL must be WxH" >&2; exit 1; }
   display_options+=(-D "B2L_FB_LOGICAL_W=${BASH_REMATCH[1]}" -D "B2L_FB_LOGICAL_H=${BASH_REMATCH[2]}")

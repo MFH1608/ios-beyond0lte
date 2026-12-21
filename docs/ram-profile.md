@@ -49,3 +49,13 @@ excluded, and each advertised range must be an actual EFI LoaderData allocation.
 The range whitelist ceiling is about7045MiB; active firmware allocations and
 alignment reduce the device result. The 0087 BOOT has been written and verified;
 actual owned-range/page counts still need a recovered boot log or device screen.
+
+## Galaxy S10e 6GiB profile
+
+The S10e (`beyond0lte`) shares the kernel whitelist but is built with
+`B2L_RAM_ALLOW_END=0x97E000000`, the top of its usable upper-bank DDR before
+`el2_earlymem` (`0x97E000000..0x980000000`, 32MiB). The firmware profile keeps
+the upper 2 GiB of the 8 GiB external map (`0x980000000..0xA00000000`) reserved
+as absent DDR. `scripts/b2l_board.py` supplies the board value to
+`scripts/build-efi.sh`; the kernel keeps the 8 GiB superset and the loader
+decides. See [device-facts.md](device-facts.md).

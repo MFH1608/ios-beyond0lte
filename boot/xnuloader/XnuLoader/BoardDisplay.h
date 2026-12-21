@@ -2,11 +2,11 @@
 #ifndef B2L_BOARD_DISPLAY_H
 #define B2L_BOARD_DISPLAY_H
 /* Board display profile, selected at build time (B2L_FB_LOGICAL=WxH and
- * B2L_DISPLAY_SCALE in scripts/build-efi.sh). The default presents the panel
- * 1:1 at scale 3, matching the D94 artwork profile: beyond0lte 1080x2280
- * gives a 360x760 pt canvas, the S10/S10+ 1440x3040 a 480x1013 pt canvas.
- * A logical size makes the kernel framebuffer present a smaller CPU canvas
- * scaled to the panel. */
+ * B2L_DISPLAY_SCALE in scripts/build-efi.sh). build-efi.sh takes the defaults
+ * from scripts/b2l_board.py shell: beyond0lte/beyond1lte use the iOS
+ * 880x1912 @2x canvas, beyond2lte presents the panel 1:1 at scale 3. A
+ * logical size makes the kernel framebuffer present a smaller CPU canvas
+ * scaled to the panel; a bare DSC build keeps the 1:1 scale-3 default. */
 #include "BoardIdentity.h"
 #ifndef B2L_DISPLAY_SCALE
 #define B2L_DISPLAY_SCALE 3

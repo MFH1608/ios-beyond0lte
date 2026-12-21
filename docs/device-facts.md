@@ -52,8 +52,12 @@ Live `/memory*` nodes:
 - `0x880000000..0x900000000` (upper bank 1)
 - `0x900000000..0x980000000` (upper bank 2)
 
-Absent DDR gaps kept reserved by the firmware profile: `0xBAB00000 + 0x5500000` and
-`0xE0000000 + 0x1900000`. Differences against the 8 GiB S10/S10+ DTB evidence:
+Absent DDR gaps kept reserved by the firmware profile: the two low-bank gaps
+`0xBAB00000 + 0x5500000` and `0xE0000000 + 0x1900000`, plus the upper 2 GiB
+`0x980000000 + 0x80000000` that the 8 GiB external memory map would describe.
+The loader ceiling is `B2L_RAM_ALLOW_END=0x97E000000` (top of usable DDR before
+`el2_earlymem`); the kernel keeps the S10 8 GiB superset and the loader decides.
+Differences against the 8 GiB S10/S10+ DTB evidence:
 
 - no `/memory@980000000` node (6 GiB SKU);
 - `camera` reservation `0x99000000 + 0xE400000`;

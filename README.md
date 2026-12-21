@@ -14,9 +14,9 @@ Apple's open-source XNU kernel running on a Galaxy S10e and booting the **unmodi
 | **SoC** | Samsung Exynos 9820 (8 nm) | Shared `B2LPlatformExpert` / Exynos 9820 code |
 | **CPU** | 8 cores: 2x Mongoose M4, 2x Cortex-A75, 4x Cortex-A55 | Same cluster-aware PSCI SMP / GIC setup |
 | **GPU** | ARM Mali-G76 MP12 | Shared Mali/Metal driver |
-| **Display** | 5.8" AMOLED, 1080 × 2280, panel `s6e3fa7_beyond0` (vtotal 2304) | `b2l_board_config.h` panel profile (`0x0014..0x08D4`, medium `0x04B2`); UEFI framebuffer 1080 × 2280, scale 3 |
+| **Display** | 5.8" AMOLED, 1080 × 2280, panel `s6e3fa7_beyond0` (vtotal 2304) | `b2l_board_config.h` panel profile (`0x0014..0x08D4`, medium `0x04B2`); UEFI framebuffer 1080 × 2280, iOS canvas 880 × 1912 @2x |
 | **Touchscreen** | Samsung `sec_ts` Y761 (`hsi2c@104B0000/touchscreen@48`, `y761_beyond0_phole.bin`) | Shared `B2LInput` HID digitizer; firmware loading not wired yet |
-| **RAM** | 6 GiB SKU (`MemTotal` 5,548,572 kB) | `platform/s10/memory/beyond0lte-6g-dt.json` extracted from the live 6 GiB DTB |
+| **RAM** | 6 GiB SKU (`MemTotal` 5,548,572 kB) | `platform/s10/memory/beyond0lte-6g-dt.json` extracted from the live 6 GiB DTB; loader ceiling `B2L_RAM_ALLOW_END=0x97E000000`, upper 2 GiB reserved as absent DDR |
 | **Storage** | UFS: boot `sda14` 57,671,680 B; system `sda25` 5,976,883,200 B; userdata `sda31` 119,126,622,208 B | Guards in `tools/flash-kit` and `tools/host` |
 | **Boot chain** | Bootloader `G970FXXUHHXJ1`, unlocked; `beyond0ltePkg` UEFI | `XnuLoader` (board identity + compact 1080-wide boot menu) → XNU |
 
