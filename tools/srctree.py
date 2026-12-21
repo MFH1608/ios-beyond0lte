@@ -59,7 +59,12 @@ class Config:
         self.dir = REPO / name
         if not (self.dir / 'UPSTREAM').exists():
             die(f'{name}/UPSTREAM missing')
-        self.up = dict(w[0].split('=', 1) for w in words(self.dir / 'UPSTREAM') if '=' in w[0])
+        self.up = {}
+        for w in words(self.dir / 'UPSTREAM'):
+            if '=' in w[0]:
+                key, value = w[0].split('=', 1)
+                # SUBMODULES is a list on one line (or continued on indented lines): keep every token.
+                self.up[key] = ' '.join([value] + w[1:]).strip()
         self.patches = self.dir / 'patches'
         self.excludes = ALWAYS_EXCLUDED + [w[0] for w in words(self.dir / 'excludes')]
         self.places = [(w[0], w[1]) for w in words(self.dir / 'places')]
