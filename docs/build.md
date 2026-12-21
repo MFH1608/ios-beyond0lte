@@ -247,17 +247,37 @@ into `out/ipsw-23G90/` when needed and writes `out/ipsw/ios26-userdata.hfs.img`.
 
 `tools/host/linux/` contains the same two builders using `mkfs.hfsplus`,
 `fsck.hfsplus`, loop mounts and `apfs-fuse`; run them as root and touch no
-phone:
+phone.
+
+Host prerequisites (Linux x86_64; tested on CachyOS/Arch):
+
+- `hfsprogs`: the Fedora/AUR source disables the HFSX `HasFolderCount` flag on
+  Linux (`#if !LINUX`), so `mkfs.hfsplus -s` volumes fail `fsck.hfsplus`. Build
+  the fixed tools into `~/.local/bin` with `tools/host/linux/build-hfsprogs.sh`
+  (needs `libbsd` headers, `make`, `cc`, `curl`, `patch`).
+- `apfs-fuse` (AUR `apfs-fuse-git` or upstream `sgan81/apfs-fuse` with its
+  `lzfse` submodule; needs `fuse3`, `zlib`, `bzip2`).
+- HFS+ kernel module (`hfsplus`; WSL: set `HFSPLUS_KO=/path/hfsplus.ko`).
+- `ipsw` CLI from [blacktop/ipsw](https://github.com/blacktop/ipsw/releases)
+  in `~/.local/bin`: it downloads IPSWs and its pure-Go `ipsw fw aea` decrypts
+  the AEA1 images on Linux without macOS `aea`.
 
 ```sh
-# once: hfsprogs, apfs-fuse, a kernel with HFS+ (WSL: HFSPLUS_KO=/path/hfsplus.ko)
-sudo tools/host/linux/build-ios-root.sh
-sudo env GRAPHICS_DIR="$PWD/out/graphics" tools/host/linux/build-system-image.sh
+tools/host/linux/build-hfsprogs.sh          # fixed mkfs.hfsplus/fsck.hfsplus
+tools/host/linux/check-host.sh              # tools, module, FUSE, disk, self-tests
+# Optional: download the 23G90 IPSW (~10.6 GiB):
+ipsw download ipsw --device iPhone17,2 --build 23G90 --confirm --output ~/Downloads
+# Extract 094-95611-090/094-96846-092/094-96441-094 and decrypt to
+# out/ipsw-23G90/{OS,SystemOS,AppOS}.dmg using ipsw fw aea:
+tools/host/linux/prepare-ipsw.sh
+# Build as root, keeping ~/.local/bin in PATH:
+sudo env "PATH=$HOME/.local/bin:$PATH" tools/host/linux/build-ios-root.sh
+sudo env "PATH=$HOME/.local/bin:$PATH" GRAPHICS_DIR="$PWD/out/graphics" \
+  tools/host/linux/build-system-image.sh
 ```
 
-Put the decrypted 23G90 images at `out/ipsw-23G90/{OS,SystemOS,AppOS}.dmg`
-first (for example with `tools/host/zip-member.py` and `tools/host/aea-key.py`).
-`build-ios-root.sh [WORK]` defaults to `out/` and writes
+`prepare-ipsw.sh` replaces the macOS `zip-member.py`/`aea-key.py`/`aea` path
+for this build. `build-ios-root.sh [WORK]` defaults to `out/` and writes
 `out/ipsw/ios26-userdata.hfs.img`; `build-system-image.sh [ROOT_IMAGE [WORK]]`
 writes `out/system/beyond0lte-system.img` and verifies the cache with the
 firmware's own parser (`tests/native_cache_layout_test.c`). The Linux builder
