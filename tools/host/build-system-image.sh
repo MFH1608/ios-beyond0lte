@@ -36,7 +36,7 @@ echo "== 1/6 Journaled HFS+ of $hfs_bytes bytes ($B2L_BOARD)"
 hdiutil create -sectors $((hfs_bytes / 512)) -layout NONE -fs "Journaled HFS+" \
   -volname B2LSYSTEM -type UDTO -o "$out/b1l-system-hfs" >/dev/null
 hfs="$out/b1l-system-hfs.cdr"
-[[ $(stat -f %z "$hfs") -eq $hfs_bytes ]] || { echo "unexpected HFS image length" >&2; exit 1; }
+[[ $(stat -c %s "$hfs" 2>/dev/null || stat -f %z "$hfs") -eq $hfs_bytes ]] || { echo "unexpected HFS image length" >&2; exit 1; }
 
 echo "== 2/6 root identity from the iOS root header"
 head -c 4096 "$root_image" > "$out/root-header.bin"
@@ -92,11 +92,11 @@ EOF
 
 echo "== 5/6 16 MiB persistent log region"
 "$python" -I "$repo/scripts/b2l-log-region.py" init "$out/log-region.bin"
-[[ $(stat -f %z "$out/log-region.bin") -eq $log_bytes ]] || { echo "unexpected log region length" >&2; exit 1; }
+[[ $(stat -c %s "$out/log-region.bin" 2>/dev/null || stat -f %z "$out/log-region.bin") -eq $log_bytes ]] || { echo "unexpected log region length" >&2; exit 1; }
 
 echo "== 6/6 assemble SYSTEM image"
 cat "$hfs" "$out/log-region.bin" > "$image"
-[[ $(stat -f %z "$image") -eq $partition_bytes ]] || { echo "SYSTEM image length mismatch" >&2; exit 1; }
+[[ $(stat -c %s "$image" 2>/dev/null || stat -f %z "$image") -eq $partition_bytes ]] || { echo "SYSTEM image length mismatch" >&2; exit 1; }
 rm -f "$hfs"
 shasum -a 256 "$image" | tee "$image.sha256"
 echo "done: $image (flash as system.img)"

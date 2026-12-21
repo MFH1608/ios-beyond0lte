@@ -11,7 +11,7 @@ if [[ -n "${B2L_SERIAL:-}" ]]; then adb="$adb -s $B2L_SERIAL"; fi
 [[ "$adb" != *" -s "* ]] || true
 model="${B2L_MODEL:-SM-G970F}"
 chunk=$((512 * 1024 * 1024)); bs=$((4 * 1024 * 1024)); per=$((chunk / bs))
-size=$(stat -f %z "$image" 2>/dev/null || stat -c %s "$image")
+size=$(stat -c %s "$image" 2>/dev/null || stat -f %z "$image")
 (( size % bs == 0 )) || { echo "image is not 4 MiB aligned" >&2; exit 1; }
 (( size <= partition_bytes )) || { echo "image larger than partition" >&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/b1l-flash.XXXXXX"); trap 'rm -rf "$tmp"' EXIT

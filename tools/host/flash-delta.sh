@@ -10,7 +10,7 @@ adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
 model="${B2L_MODEL:-SM-G970F}"
 # adb shell reads stdin: every call below must not consume the caller's input.
 bs=$((4 * 1024 * 1024)); maxrun=64
-size=$(stat -f %z "$image" 2>/dev/null || stat -c %s "$image")
+size=$(stat -c %s "$image" 2>/dev/null || stat -f %z "$image")
 (( size % bs == 0 )) || { echo "image size not a multiple of 4 MiB" >&2; exit 1; }
 n=$((size / bs))
 [[ "$($adb get-state)" == recovery ]] || { echo "not in TWRP" >&2; exit 1; }

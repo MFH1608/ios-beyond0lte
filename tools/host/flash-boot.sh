@@ -4,7 +4,7 @@
 set -e
 adb="${ADB:-adb} -s ${B2L_SERIAL:?set B2L_SERIAL (config/local.env.example)}"
 img=$1; want=$2
-size=$(stat -f %z "$img" 2>/dev/null || stat -c %s "$img")
+size=$(stat -c %s "$img" 2>/dev/null || stat -f %z "$img")
 model="${B2L_MODEL:-SM-G970F}"; block="${B2L_BOOT_BLOCK:-/dev/block/sda14}"; part_bytes="${B2L_BOOT_BYTES:-57671680}"
 [ "$($adb get-state 2>/dev/null </dev/null)" = recovery ] || { echo not-in-twrp; exit 1; }
 if command -v shasum >/dev/null 2>&1; then host_hash=$(shasum -a 256 "$img" | cut -d' ' -f1); else host_hash=$(sha256sum "$img" | cut -d' ' -f1); fi
