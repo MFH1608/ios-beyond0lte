@@ -212,6 +212,22 @@ public:
 };
 OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
 
+/* S10e build 26 (B2LBacklight.h): CoreBrightness, in backboardd, reads the backlight service; a property it cannot
+ * use crashed it three times in build 25 and launchd rebooted the phone. A backboardd crash while the service is
+ * published removes the service, so the next backboardd starts without it (kern_exit.c calls this). */
+static AppleARMBacklight * volatile b2l_backlight_service;
+
+extern "C" void
+b2l_backlight_client_crashed(const char *who)
+{
+	AppleARMBacklight *bl = __atomic_exchange_n(&b2l_backlight_service, (AppleARMBacklight *)NULL, __ATOMIC_ACQ_REL);
+	if (bl == NULL) {
+		return;
+	}
+	IOLog("B2L BL: %s crashed with the backlight service published: removing the service\n", who);
+	bl->terminate();
+}
+
 /* B1L-0366: iOS 26's BrightnessControl.framework (BCAppleBacklightBrtControl initWithService:, 23G90) reads
  * IODisplayParameters brightness{min,max}, BrightnessMilliNits{min,max,value} and BrightnessMicroAmps{min,max};
  * a missing one is a NULL number: backboardd's SIGSEGV in 0361. Nits range: shortcut: 2..500 nits, a guess
@@ -253,8 +269,8 @@ AppleARMBacklight::setProperties(OSObject *properties)
 	 * brightness iOS kept from before the reboot and only counts until a live brightness-nits comes */
 	OSNumber *nits = OSDynamicCast(OSNumber, d->getObject("brightness-nits"));
 	OSNumber *kept = OSDynamicCast(OSNumber, d->getObject("DisplayBrightnessNitsNVRAM"));
-	if (nits) b2l_panel_request(nits->unsigned32BitValue(), false);
-	if (kept) b2l_panel_request(kept->unsigned32BitValue(), true);
+	if (nits) b2l_panel_request(b2l_bl_nits_from_raw(nits->unsigned64BitValue()), false);
+	if (kept) b2l_panel_request(b2l_bl_nits_from_raw(kept->unsigned64BitValue()), true);
 	if (!nits && fLogged < 80) {   /* B1L-0372: the panel thread logs the nits, not this */
 		OSSerialize *s = OSSerialize::withCapacity(512);
 		if (s && d->serialize(s)) {
@@ -495,6 +511,7 @@ AppleCLCD::start(IOService *provider)
 			}
 			bl->publish(128);
 			bl->registerService();
+			__atomic_store_n(&b2l_backlight_service, bl, __ATOMIC_RELEASE);
 			b2l_panel_start();
 		}
 		b2l_diag_record("B2L BL: AppleARMBacklight %s\n", !on ? "off (b2l_backlight=0)" : ok ? "published (requests logged only)" : "FAILED");

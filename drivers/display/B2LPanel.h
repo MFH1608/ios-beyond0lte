@@ -198,6 +198,15 @@ static uint32_t b2l_aor_for(uint32_t nits16)
     return b2l_bl_aor[63];
 }
 
+/* "brightness-nits" from backboardd is 16.16 nits (S10e build 26 log: 11365869 = 173.4 nits, 672751 = 10.3 nits;
+ * build 26 read the small ones as millinits, so the bottom of the slider was full brightness). Plain nits (<= 2000)
+ * are kept for hand tests and an older NVRAM value. Result: 16.16 nits. */
+static inline uint32_t b2l_bl_nits_from_raw(uint64_t v)
+{
+    if (v <= 2000) v <<= 16;
+    return v > 0xffffffffull ? 0xffffffffu : (uint32_t)v;
+}
+
 /* called by AppleARMBacklight::setProperties (backboardd): stores the wish, never touches the panel */
 extern "C" void b2l_panel_request(uint32_t nits16, bool from_nvram)
 {

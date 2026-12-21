@@ -49,6 +49,10 @@ int main() {
     assert(b2l_bl_aor[0] >= B2L_AOR_MAX - 4 && b2l_bl_aor[0] <= B2L_AOR_MAX);
     assert(b2l_bl_aor[63] >= B2L_AOR_MIN && b2l_bl_aor[63] <= B2L_AOR_MIN + 4);
     { uint32_t m = B2L_PANEL_VTOTAL - b2l_aor_for(33u << 16); assert(m > 300 && m < 400); }   // ~sqrt(1060) nits -> ~sqrt(47*(vtotal-20)) lines
+    // S10e build 27: brightness-nits is 16.16 at every level; plain nits <= 2000 kept for hand tests
+    assert(b2l_bl_nits_from_raw(11365869) == 11365869 && b2l_bl_nits_from_raw(672751) == 672751);
+    assert(b2l_bl_nits_from_raw(173) == (173u << 16) && b2l_bl_nits_from_raw(2000) == (2000u << 16));
+    assert(b2l_bl_nits_from_raw(2001) == 2001 && b2l_bl_nits_from_raw(1ull << 40) == 0xffffffffu);
     // the NVRAM value counts only until a live brightness-nits comes
     b2l_bl_req_lock = IOLockAlloc();
     b2l_panel_request(155u << 16, true); assert(b2l_bl_req == (155u << 16) && b2l_bl_req_seq == 1);
