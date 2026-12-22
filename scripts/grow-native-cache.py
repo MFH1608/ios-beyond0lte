@@ -6,9 +6,18 @@ Never opens block devices or flashes a phone. Retain the full source image too.
 The target filesystem must have enough allocation space in at most eight inline extents. On error,
 stop and recreate the staged image from its untouched full backup.
 """
-import argparse,fcntl,json,os,stat,struct,zlib,shutil
+import argparse,fcntl,json,os,stat,struct,sys,zlib,shutil
 from pathlib import Path
 HEADER=8192;CELL=24576
+
+def preallocate(f,size):
+ # Darwin fstore_t: allocate the entire data fork, or fail; the validated HFS view maps up to eight extents.
+ # Linux's hfsplus has no fallocate, so posix_fallocate() falls back to writing zeros through the page cache,
+ # which allocates the same blocks sequentially in the volume's free-space run.
+ if sys.platform=='darwin':
+  fcntl.fcntl(f.fileno(),42,struct.pack('=IIqqq',4,3,0,size,0))
+ else:
+  os.posix_fallocate(f.fileno(),0,size)
 
 def header(h):
  if len(h)!=4096 or zlib.crc32(h[:60])!=struct.unpack_from('<I',h,60)[0] or any(h[64:]):raise ValueError('invalid header checksum/reserved bytes')
@@ -42,8 +51,7 @@ def main():
   shutil.copyfileobj(src,dst,8*1024*1024);dst.flush();os.fsync(dst.fileno())
  a.cache.unlink()
  with a.cache.open('xb') as f:
-  # Darwin fstore_t: allocate the entire data fork, or fail; the validated HFS view maps up to eight extents.
-  fcntl.fcntl(f.fileno(),42,struct.pack('=IIqqq',4,3,0,a.bytes,0))
+  preallocate(f,a.bytes)
   f.truncate(a.bytes)
   h=bytearray(4096);h[:8]=b'B2LNC002';struct.pack_into('<IIII',h,8,2,0,12288,(a.bytes-HEADER)//CELL)
   h[24:36]=d['root'];struct.pack_into('<QQII',h,36,a.bytes,1,d['used'],0);struct.pack_into('<I',h,60,zlib.crc32(h[:60]))
