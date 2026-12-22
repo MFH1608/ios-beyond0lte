@@ -40,9 +40,18 @@ OrangeFox partition layout and UI already work.
 | `recovery/repack-image.sh` | Replaces the kernel and adds the tools to an existing TWRP/OrangeFox `recovery.img` without an AOSP build |
 | `recovery/devicetree/README.md` | What does and does not need changing in the OrangeFox forks |
 
-No `BoardConfig.mk`, `device.mk`, `recovery.fstab`, partition table or GPT
-change is required: AOSP copies `$(TARGET_DEVICE_DIR)/recovery/root` into the
-recovery ramdisk (`core/Makefile`, `recovery_root_private`).
+No `device.mk`, `recovery.fstab`, partition table or GPT change is required.
+One `BoardConfig.mk` line is required, because AOSP only copies
+`<dir>/recovery/root` for directories named in `TARGET_RECOVERY_DEVICE_DIRS`:
+
+```make
+TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
+```
+
+The common `BoardConfigCommon.mk` lists only `$(COMMON_PATH)`, so without this
+line the build silently drops `recovery/root/sbin/{b2l-ios,mkfs.hfsplus,fsck.hfsplus}`
+from the ramdisk. The beyond0lte fork has the line, and
+`recovery/install-to-devicetree.sh` adds it to older checkouts.
 
 ## GitHub Actions build
 
