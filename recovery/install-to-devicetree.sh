@@ -47,6 +47,23 @@ if ! grep -Eq '^[[:space:]]*TARGET_RECOVERY_DEVICE_DIRS[[:space:]]*\\?\+?=.*(DEV
   echo "added TARGET_RECOVERY_DEVICE_DIRS += \$(DEVICE_PATH) to $dest/BoardConfig.mk"
 fi
 
+# AOSP's recovery/root copy does not preserve executable bits. Restore them in
+# the BOARD_RECOVERY_IMAGE_PREPARE hook, which runs after the copy and before
+# mkbootfs creates the ramdisk.
+if ! grep -q 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus' "$dest/BoardConfig.mk"; then
+  cat >> "$dest/BoardConfig.mk" <<'EOF'
+
+# The recovery root copy drops executable bits; restore them before mkbootfs.
+BOARD_RECOVERY_IMAGE_PREPARE += \
+    for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do \
+        if [ -f $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f ]; then \
+            chmod 0755 $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f; \
+        fi; \
+    done;
+EOF
+  echo "added BOARD_RECOVERY_IMAGE_PREPARE chmod for recovery tools to $dest/BoardConfig.mk"
+fi
+
 mkdir -p "$dest/recovery/root/sbin"
 install -m755 "$repo/recovery/root/sbin/b2l-ios" "$dest/recovery/root/sbin/b2l-ios"
 for b in mkfs.hfsplus fsck.hfsplus; do

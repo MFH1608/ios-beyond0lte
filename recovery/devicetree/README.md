@@ -22,7 +22,21 @@ TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
 ```
 
 Without it the build silently ignores `recovery/root/sbin/{b2l-ios,mkfs.hfsplus,fsck.hfsplus}`.
-`recovery/install-to-devicetree.sh` adds the line if it is missing. A
+
+The copy also loses executable bits: the files land in the ramdisk as `0644`.
+`BoardConfig.mk` therefore also needs a prepare hook, which runs after the copy
+and before `mkbootfs`:
+
+```make
+BOARD_RECOVERY_IMAGE_PREPARE += \
+    for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do \
+        if [ -f $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f ]; then \
+            chmod 0755 $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f; \
+        fi; \
+    done;
+```
+
+`recovery/install-to-devicetree.sh` adds both blocks if they are missing. A
 `recovery/root` in the common tree is copied as well.
 
 ## Optional

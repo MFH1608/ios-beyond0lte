@@ -50,8 +50,10 @@ TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
 
 The common `BoardConfigCommon.mk` lists only `$(COMMON_PATH)`, so without this
 line the build silently drops `recovery/root/sbin/{b2l-ios,mkfs.hfsplus,fsck.hfsplus}`
-from the ramdisk. The beyond0lte fork has the line, and
-`recovery/install-to-devicetree.sh` adds it to older checkouts.
+from the ramdisk. The copy also clears their executable bits, so
+`BoardConfig.mk` additionally runs a `BOARD_RECOVERY_IMAGE_PREPARE` loop that
+`chmod 0755`s the three files before `mkbootfs`. The beyond0lte fork has both
+blocks, and `recovery/install-to-devicetree.sh` adds them to older checkouts.
 
 ## GitHub Actions build
 
