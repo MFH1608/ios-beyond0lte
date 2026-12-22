@@ -63,7 +63,7 @@ jobs:
           sudo apt-get update
           git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts /tmp/OrangeFox-scripts
           sudo bash /tmp/OrangeFox-scripts/setup/android_build_env.sh
-          sudo apt-get install -y clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo apt-get install -y clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu p7zip-full
 
       - name: Sync OrangeFox fox_12.1
         run: |
@@ -154,9 +154,11 @@ jobs:
           B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
         run: |
           cd "$GITHUB_WORKSPACE"
-          7zz a -t7z -mhe=on -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z \
+          sevenz=$(command -v 7zz || command -v 7z)
+          echo "using $sevenz"
+          "$sevenz" a -t7z -mhe=on -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z \
             recovery.img recovery.img.sha256 >/dev/null
-          7zz t -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z >/dev/null
+          "$sevenz" t -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z >/dev/null
           sha256sum beyond0lte-ios-recovery.7z > beyond0lte-ios-recovery.7z.sha256
           ls -lh beyond0lte-ios-recovery.7z
           cat beyond0lte-ios-recovery.7z.sha256
