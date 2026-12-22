@@ -43,9 +43,18 @@ image-size alignment/limits and 256 MiB chunk count now use `awk` (doubles)
 instead of `$((...))`; otherwise images over 4 GiB overflowed. The device tree
 hook now also chmods `b2l-dm`.
 
-Prepared repacked recovery image: `out/recovery-ci-9/recovery-dm.img`
-(67,633,152 bytes, sha256
-`9f9202e110ee64d77bb93c186f1a52f5a53c9a44a094b2a0763b2b876372d1d8`),
-verified with `tools/host/verify-recovery-image.sh` (`VERIFY_OK`). Not yet
-flashed; the running recovery has the same updated `b2l-ios`/`b2l-dm` pushed
-over ADB for testing.
+Flashed images and readback hashes:
+
+- RECOVERY (`sda15`): `out/recovery-ci-9/recovery-dm.img` (67,633,152 bytes),
+  sha256 `9f9202e110ee64d77bb93c186f1a52f5a53c9a44a094b2a0763b2b876372d1d8`,
+  readback matched.
+- BOOT (`sda14`): `out/beyond0lte-boot-17/boot.img` (touch poll fix +
+  `b2l_single_volume`), sha256
+  `1e13b91083411ef4d5a2eb5e8ef958694d3cd52d54c4370b974942613511032e`,
+  readback matched.
+
+After rebooting into recovery, `/sbin/b2l-ios` and `/sbin/b2l-dm` hashes match
+the host artifacts and are mode `0755` in the ramdisk. Re-ran read-only
+`b2l-ios fsck system` (OK, rc 0) and `b2l-ios mount system` / `umount system`
+(listed `b2l-cache.bin` and graphics directories); no dm node, dm device or
+mount remained afterwards.
