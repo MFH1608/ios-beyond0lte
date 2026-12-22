@@ -6,10 +6,12 @@
  * Panel profile (S6E3FA7 on beyond0lte, S6E3HA9 on beyond1lte/beyond2lte) comes from b2l_board_config.h:
  * vtotal, normal AOR range and the medium AOR table index.
  *
- * Closed list: the only packets this file can send are reads (max return size 0x37, DCS read 0x06) and three DCS long
- * writes: level-2 key {F0 5A 5A}/{F0 A5 A5}, AOR {B1 hi lo} with hi:lo inside Samsung's normal (non-HBM) AOR table
- * B2L_AOR_MIN..B2L_AOR_MAX, and gamma update {F7 03}. No 0x51, no HBM, no MTP/flash register. Anything else is refused
- * before the FIFO is touched, and the first anomaly turns the file off for good (b2l_dsi_dead).
+ * Closed list: the only packets this file can send are reads (max return size 0x37, DCS read 0x06) and DCS long
+ * writes: level-1 key {9F A5 A5}/{9F 5A 5A}, level-2 key {F0 5A 5A}/{F0 A5 A5}, level-3 key {FC 5A 5A}/{FC A5 A5},
+ * AOR {B1 hi lo} with hi:lo inside Samsung's normal (non-HBM) AOR table B2L_AOR_MIN..B2L_AOR_MAX, and gamma update
+ * {F7 03}. No 0x51, no HBM, no MTP/flash register. Anything else is refused before the FIFO is touched, and the first
+ * anomaly turns the file off for good (b2l_dsi_dead). S6E3FA7 reads (ID, AOR) use the level-3 key as in LineageOS
+ * panel.c/sysfs.c; the level-2 key alone is for the AOR/gamma write.
  *
  * Test (step 3): ~60 s after boot, read the AOR the bootloader left, write a medium one from the table, read it back,
  * wait 3 s, write the start value back. If the start value cannot be read, nothing is written.
@@ -81,7 +83,8 @@ static bool b2l_dsi_header(uint32_t id, uint32_t d0, uint32_t d1, bool bta)
 
 static bool b2l_dsi_allowed(const uint8_t *b, unsigned n)
 {
-    if (n == 3 && b[0] == 0xF0) return (b[1] == 0x5A && b[2] == 0x5A) || (b[1] == 0xA5 && b[2] == 0xA5);
+    if (n == 3 && (b[0] == 0x9F || b[0] == 0xF0 || b[0] == 0xFC))
+        return (b[1] == 0x5A && b[2] == 0x5A) || (b[1] == 0xA5 && b[2] == 0xA5);
     if (n == 3 && b[0] == 0xB1) { uint32_t v = (uint32_t)b[1] << 8 | b[2]; return v >= B2L_AOR_MIN && v <= B2L_AOR_MAX; }
     return n == 2 && b[0] == 0xF7 && b[1] == 0x03;
 }
@@ -108,8 +111,11 @@ static int b2l_dsi_read(uint8_t reg, unsigned n, uint8_t *out)
     if (!b2l_dsi_header(0x37, n, 0, false) || !b2l_dsi_header(0x06, reg, 0, true)) return -1;
     if (!b2l_dsi_wait(B2L_DSIM_INTSRC, 1u << 18, 100)) { b2l_dsi_fail("no read answer in 100 ms"); return -1; }
     int got = -1;
+    uint32_t first = 0;
+    bool have_first = false;
     for (int k = 0; !(b2l_dsi_rd(B2L_DSIM_FIFOCTRL) & (1u << 12)) && k < 16; k++) {
         uint32_t w = b2l_dsi_rd(B2L_DSIM_RXFIFO);
+        if (!have_first) { first = w; have_first = true; }
         switch (w & 0xff) {
         case 0x02: b2l_diag_record("B2L PANEL: read %02x: error report %04x\n", reg, (w >> 8) & 0xffff); return -1;
         case 0x08: break;   /* end of transmission */
@@ -128,21 +134,45 @@ static int b2l_dsi_read(uint8_t reg, unsigned n, uint8_t *out)
         default: b2l_dsi_fail("unknown answer type"); return -1;
         }
     }
+    if (got != (int)n) b2l_diag_record("B2L PANEL: read %02x asked %u got %d first %08x\n", reg, n, got, first);
     return got;
 }
 
-static const uint8_t b2l_key2_on[3] = { 0xF0, 0x5A, 0x5A }, b2l_key2_off[3] = { 0xF0, 0xA5, 0xA5 }, b2l_gamma_upd[2] = { 0xF7, 0x03 };
+static const uint8_t b2l_key1_on[3] = { 0x9F, 0xA5, 0xA5 }, b2l_key1_off[3] = { 0x9F, 0x5A, 0x5A };
+static const uint8_t b2l_key2_on[3] = { 0xF0, 0x5A, 0x5A }, b2l_key2_off[3] = { 0xF0, 0xA5, 0xA5 };
+static const uint8_t b2l_key3_on[3] = { 0xFC, 0x5A, 0x5A }, b2l_key3_off[3] = { 0xFC, 0xA5, 0xA5 };
+static const uint8_t b2l_gamma_upd[2] = { 0xF7, 0x03 };
 
-/* writes the AOR, latches it, reads it back; level-2 key closed again in every case */
+/* level-3 key = level 1 + level 2 + level 3 in Samsung's order; lock in reverse even after a failure */
+static bool b2l_key3(bool on)
+{
+    if (on) return b2l_dsi_cmd(b2l_key1_on, 3) && b2l_dsi_cmd(b2l_key2_on, 3) && b2l_dsi_cmd(b2l_key3_on, 3);
+    bool was_dead = b2l_dsi_dead, ok = true;
+    b2l_dsi_dead = false; if (!b2l_dsi_cmd(b2l_key3_off, 3)) ok = false;
+    b2l_dsi_dead = false; if (!b2l_dsi_cmd(b2l_key2_off, 3)) ok = false;
+    b2l_dsi_dead = false; if (!b2l_dsi_cmd(b2l_key1_off, 3)) ok = false;
+    b2l_dsi_dead = !ok || was_dead;
+    return ok;
+}
+
+/* writes the AOR under the level-2 key, then reads it back under the level-3 key; both keys closed in every case */
 static bool b2l_panel_set_aor(uint32_t v, bool say = true)
 {
     uint8_t aor[3] = { 0xB1, (uint8_t)(v >> 8), (uint8_t)v }, rb[2] = { 0, 0 };
-    bool ok = b2l_dsi_cmd(b2l_key2_on, 3) && b2l_dsi_cmd(aor, 3) && b2l_dsi_cmd(b2l_gamma_upd, 2) &&
-        b2l_dsi_read(0xB1, 2, rb) == 2 && ((uint32_t)rb[0] << 8 | rb[1]) == v;
+    bool wrote = b2l_dsi_cmd(b2l_key2_on, 3) && b2l_dsi_cmd(aor, 3) && b2l_dsi_cmd(b2l_gamma_upd, 2);
     bool was_dead = b2l_dsi_dead;
     b2l_dsi_dead = false;   /* the key is closed even after a failure */
-    b2l_dsi_cmd(b2l_key2_off, 3);
-    b2l_dsi_dead = b2l_dsi_dead || was_dead || !ok;
+    bool closed = b2l_dsi_cmd(b2l_key2_off, 3);
+    b2l_dsi_dead = b2l_dsi_dead || was_dead;
+    int got = -1;
+    bool keys = false;
+    if (wrote && closed && !b2l_dsi_dead) {
+        bool on = b2l_key3(true);
+        if (on) got = b2l_dsi_read(0xB1, 2, rb);
+        keys = b2l_key3(false) && on;
+    }
+    bool ok = wrote && closed && keys && got == 2 && ((uint32_t)rb[0] << 8 | rb[1]) == v;
+    b2l_dsi_dead = b2l_dsi_dead || !ok;
     if (say || !ok) b2l_diag_record("B2L PANEL: AOR %04x -> read back %02x%02x %s\n", v, rb[0], rb[1], ok ? "ok" : "FAILED");
     return ok;
 }
@@ -276,10 +306,14 @@ static void b2l_panel_thread(void *, wait_result_t)
     else if ((fifo & 0x500) != 0x500) b2l_dsi_fail("transmit FIFOs not empty");
     else if (dphy & (1u << 9)) b2l_dsi_fail("clock lane in ULPS");
     uint8_t pm = 0, id[3] = { 0, 0, 0 }, aor[2] = { 0, 0 };
-    int npm = b2l_dsi_read(0x0A, 1, &pm), nid = b2l_dsi_read(0x04, 3, id);
+    int npm = b2l_dsi_read(0x0A, 1, &pm), nid = -1, naor = -1;
+    bool k3 = b2l_key3(true);
+    if (k3) {
+        nid = b2l_dsi_read(0x04, 3, id);
+        naor = b2l_dsi_read(0xB1, 2, aor);
+    }
+    (void)b2l_key3(false);
     b2l_diag_record("B2L PANEL: power mode (%d) %02x, id (%d) %02x %02x %02x\n", npm, pm, nid, id[0], id[1], id[2]);
-    int naor = -1;
-    if (b2l_dsi_cmd(b2l_key2_on, 3)) { naor = b2l_dsi_read(0xB1, 2, aor); b2l_dsi_cmd(b2l_key2_off, 3); }
     uint32_t start = (uint32_t)aor[0] << 8 | aor[1];
     b2l_diag_record("B2L PANEL: start AOR (%d) %04x\n", naor, start);
     if (!test || b2l_dsi_dead || naor != 2 || start < B2L_AOR_MIN || start > B2L_AOR_MAX) {

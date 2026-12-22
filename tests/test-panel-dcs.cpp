@@ -26,8 +26,11 @@ int main() {
     b2l_dsi = (volatile uint8_t *)regs;
     regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
     uint8_t ok1[3] = { 0xF0, 0x5A, 0x5A }, ok2[3] = { 0xB1, 0x06, 0x01 }, ok3[2] = { 0xF7, 0x03 };
-    uint8_t bad[][3] = { { 0x51, 0x01, 0x00 }, { 0xB1, 0x00, 0x00 }, { 0xB1, 0x0B, 0xCA }, { 0x53, 0x20, 0 }, { 0xF0, 0x5A, 0xA5 } };
+    uint8_t key1on[3] = { 0x9F, 0xA5, 0xA5 }, key2off[3] = { 0xF0, 0xA5, 0xA5 }, key3on[3] = { 0xFC, 0x5A, 0x5A };
+    uint8_t bad[][3] = { { 0x51, 0x01, 0x00 }, { 0xB1, 0x00, 0x00 }, { 0xB1, 0x0B, 0xCA }, { 0x53, 0x20, 0 },
+                         { 0xF0, 0x5A, 0xA5 }, { 0x9F, 0x5A, 0xA5 }, { 0xFC, 0x12, 0x34 } };
     assert(b2l_dsi_allowed(ok1, 3) && b2l_dsi_allowed(ok2, 3) && b2l_dsi_allowed(ok3, 2));
+    assert(b2l_dsi_allowed(key1on, 3) && b2l_dsi_allowed(key2off, 3) && b2l_dsi_allowed(key3on, 3));
     for (auto &b : bad) assert(!b2l_dsi_allowed(b, 3));
     assert(!b2l_dsi_allowed(ok3, 3) && !b2l_dsi_allowed(ok2, 4));
     for (unsigned v = 0; v < 0x10000; v++) { uint8_t c[3] = { 0xB1, (uint8_t)(v >> 8), (uint8_t)v }; assert(b2l_dsi_allowed(c, 3) == (v >= B2L_AOR_MIN && v <= B2L_AOR_MAX)); }
@@ -38,6 +41,11 @@ int main() {
     b2l_dsi_dead = false;
     regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12);   // header FIFO never empties
     assert(!b2l_dsi_cmd(ok1, 3) && b2l_dsi_dead);
+    // S6E3FA7 reads unlock level 1+2+3 in order and lock 3+2+1 in reverse
+    b2l_dsi_dead = false;
+    regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
+    assert(b2l_key3(true) && !b2l_dsi_dead && regs[B2L_DSIM_PAYLOAD / 4] == 0x5A5AFC);
+    assert(b2l_key3(false) && !b2l_dsi_dead && regs[B2L_DSIM_PAYLOAD / 4] == 0x5A5A9F);
     // B1L-0373: nits -> AOR over the whole slider, log scale
     uint32_t prev = 0xffff;
     for (uint64_t n = 0; n <= (2200ull << 16); n += 331) {
