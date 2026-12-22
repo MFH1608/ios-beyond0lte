@@ -91,6 +91,18 @@ sha256sum recovery-dl/recovery.img
 Flashing RECOVERY is outside the guarded flash kit and still needs explicit
 approval plus a verified stock recovery backup.
 
+For a downloaded image, verify it on the host before touching the phone:
+
+```sh
+tools/host/verify-recovery-image.sh recovery.img \
+  --expect-sha256 "$(cut -d' ' -f1 recovery.img.sha256)"
+```
+
+It checks the size against 67,633,152 bytes, unpacks the kernel/ramdisk, requires
+the static aarch64 HFS+ tools and `b2l-ios`, checks the kernel's HFS+ driver,
+and rejects HFS+/APFS entries in the main `recovery.fstab`. It never writes to
+the phone.
+
 ## Host packages
 
 The kernel is built with clang/lld + LLVM binutils and needs `bc` (timeconst.h),
