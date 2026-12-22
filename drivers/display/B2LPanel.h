@@ -45,10 +45,25 @@ static IOMemoryMap *b2l_dsi_map;
 static IOLock *b2l_dsi_lock;
 static bool b2l_dsi_dead;
 
-static uint32_t b2l_dsi_rd(uint32_t off) { return *(volatile uint32_t *)(b2l_dsi + off); }
+#if defined(B2L_PANEL_HOST_TEST)
+extern "C" bool b2l_panel_host_rd(uint32_t off, uint32_t *v);
+extern "C" void b2l_panel_host_wr(uint32_t off, uint32_t v);
+#endif
+
+static uint32_t b2l_dsi_rd(uint32_t off)
+{
+#if defined(B2L_PANEL_HOST_TEST)
+    uint32_t v;
+    if (b2l_panel_host_rd(off, &v)) return v;
+#endif
+    return *(volatile uint32_t *)(b2l_dsi + off);
+}
 static void b2l_dsi_wr(uint32_t off, uint32_t v)
 {
     *(volatile uint32_t *)(b2l_dsi + off) = v;
+#if defined(B2L_PANEL_HOST_TEST)
+    b2l_panel_host_wr(off, v);
+#endif
 #if defined(__arm64__)
     __asm__ volatile ("dsb sy" ::: "memory");   /* not on the Mac test (tests/test-panel-dcs.cpp) */
 #endif
@@ -307,12 +322,14 @@ static void b2l_panel_thread(void *, wait_result_t)
     else if (dphy & (1u << 9)) b2l_dsi_fail("clock lane in ULPS");
     uint8_t pm = 0, id[3] = { 0, 0, 0 }, aor[2] = { 0, 0 };
     int npm = b2l_dsi_read(0x0A, 1, &pm), nid = -1, naor = -1;
-    bool k3 = b2l_key3(true);
-    if (k3) {
-        nid = b2l_dsi_read(0x04, 3, id);
-        naor = b2l_dsi_read(0xB1, 2, aor);
+    if (!b2l_dsi_dead) {
+        bool k3 = b2l_key3(true);
+        if (k3) {
+            nid = b2l_dsi_read(0x04, 3, id);
+            naor = b2l_dsi_read(0xB1, 2, aor);
+        }
+        (void)b2l_key3(false);
     }
-    (void)b2l_key3(false);
     b2l_diag_record("B2L PANEL: power mode (%d) %02x, id (%d) %02x %02x %02x\n", npm, pm, nid, id[0], id[1], id[2]);
     uint32_t start = (uint32_t)aor[0] << 8 | aor[1];
     b2l_diag_record("B2L PANEL: start AOR (%d) %04x\n", naor, start);

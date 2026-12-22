@@ -21,7 +21,50 @@ enum { THREAD_UNINT = 0 };
 static kern_return_t kernel_thread_start(void (*)(void *, wait_result_t), void *, thread_t *) { return 1; }
 static void thread_deallocate(thread_t) {}
 static uint32_t regs[0x400];
+#define B2L_PANEL_HOST_TEST 1
 #include "../drivers/display/B2LPanel.h"
+
+struct RegWrite { uint32_t off, v; };
+static std::vector<RegWrite> writes;
+static std::vector<uint32_t> rxq;
+static bool simulate_reads;
+static uint32_t sim_aor;
+
+extern "C" void b2l_panel_host_wr(uint32_t off, uint32_t v)
+{
+    writes.push_back({off, v});
+    if (!simulate_reads || off != B2L_DSIM_PKTHDR) return;
+    uint32_t id = v & 0xff, reg = (v >> 8) & 0xff;
+    if (id != 0x06) return;
+    rxq.clear();
+    if (reg == 0x04) {
+        rxq.push_back(0x00031c);       /* long read, 3 bytes */
+        rxq.push_back(0x00332211);     /* payload 11 22 33 */
+    } else if (reg == 0xB1) {
+        rxq.push_back(0x22 | (((sim_aor >> 8) & 0xff) << 8) | ((sim_aor & 0xff) << 16));
+    } else if (reg == 0x0A) {
+        rxq.push_back(0x21 | (0x9e << 8));
+    }
+    regs[B2L_DSIM_INTSRC / 4] |= (1u << 18);
+    regs[B2L_DSIM_FIFOCTRL / 4] &= ~(1u << 12);
+}
+
+extern "C" bool b2l_panel_host_rd(uint32_t off, uint32_t *v)
+{
+    if (!simulate_reads || off != B2L_DSIM_RXFIFO || rxq.empty()) return false;
+    *v = rxq.front();
+    rxq.erase(rxq.begin());
+    if (rxq.empty()) regs[B2L_DSIM_FIFOCTRL / 4] |= (1u << 12);
+    return true;
+}
+
+static std::vector<uint32_t> payloads()
+{
+    std::vector<uint32_t> r;
+    for (const auto &w : writes) if (w.off == B2L_DSIM_PAYLOAD) r.push_back(w.v);
+    return r;
+}
+
 int main() {
     b2l_dsi = (volatile uint8_t *)regs;
     regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
@@ -44,8 +87,40 @@ int main() {
     // S6E3FA7 reads unlock level 1+2+3 in order and lock 3+2+1 in reverse
     b2l_dsi_dead = false;
     regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
-    assert(b2l_key3(true) && !b2l_dsi_dead && regs[B2L_DSIM_PAYLOAD / 4] == 0x5A5AFC);
-    assert(b2l_key3(false) && !b2l_dsi_dead && regs[B2L_DSIM_PAYLOAD / 4] == 0x5A5A9F);
+    writes.clear();
+    assert(b2l_key3(true) && !b2l_dsi_dead);
+    assert((payloads() == std::vector<uint32_t>{ 0xA5A59F, 0x5A5AF0, 0x5A5AFC }));
+    writes.clear();
+    assert(b2l_key3(false) && !b2l_dsi_dead);
+    assert((payloads() == std::vector<uint32_t>{ 0xA5A5FC, 0xA5A5F0, 0x5A5A9F }));
+    // the level-3 key exposes full ID (3 bytes) and AOR (2 bytes) reads
+    simulate_reads = true;
+    sim_aor = 0x04B2;
+    b2l_dsi_dead = false;
+    writes.clear();
+    assert(b2l_key3(true));
+    uint8_t id[3] = { 0, 0, 0 }, aorb[2] = { 0, 0 };
+    assert(b2l_dsi_read(0x04, 3, id) == 3 && id[0] == 0x11 && id[1] == 0x22 && id[2] == 0x33);
+    assert(b2l_dsi_read(0xB1, 2, aorb) == 2 && aorb[0] == 0x04 && aorb[1] == 0xB2);
+    assert(b2l_key3(false) && !b2l_dsi_dead);
+    // AOR write uses level-2 only; the readback uses level-3; both keys close
+    writes.clear();
+    sim_aor = 0x04B2;
+    b2l_dsi_dead = false;
+    assert(b2l_panel_set_aor(0x04B2, false));
+    const std::vector<uint32_t> aor_seq = {
+        0x5A5AF0, 0xB204B1, 0x000003F7, 0xA5A5F0,
+        0xA5A59F, 0x5A5AF0, 0x5A5AFC,
+        0xA5A5FC, 0xA5A5F0, 0x5A5A9F
+    };
+    assert(payloads() == aor_seq);
+    // even a failed readback closes every key and turns DCS off
+    writes.clear();
+    sim_aor = 0x0014;
+    b2l_dsi_dead = false;
+    assert(!b2l_panel_set_aor(0x04B2, false));
+    assert(b2l_dsi_dead && payloads() == aor_seq);
+    simulate_reads = false;
     // B1L-0373: nits -> AOR over the whole slider, log scale
     uint32_t prev = 0xffff;
     for (uint64_t n = 0; n <= (2200ull << 16); n += 331) {
