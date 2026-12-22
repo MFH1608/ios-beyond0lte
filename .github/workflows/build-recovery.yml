@@ -126,10 +126,18 @@ jobs:
           cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
           export FOX_BUILD_DEVICE=beyond0lte
           export ALLOW_MISSING_DEPENDENCIES=true
-          set -x
+          # vendor/twrp/build/envsetup.sh ends with a test that returns 1 when
+          # frameworks/base/.../xsd/vts/Android.mk is absent; with GitHub's
+          # default bash -e that would abort the step right after sourcing.
+          set +e
           source build/envsetup.sh
           lunch twrp_beyond0lte-eng
-          set +x
+          lunch_rc=$?
+          set -e
+          if [[ $lunch_rc -ne 0 || -z "$TARGET_PRODUCT" ]]; then
+            echo "::error::lunch twrp_beyond0lte-eng failed (rc=$lunch_rc)"
+            exit 1
+          fi
           mka adbd recoveryimage
 
       - name: Collect recovery image
