@@ -90,6 +90,32 @@ gh run download <run-id> --repo MFH1608/ios-beyond0lte -D recovery-dl
 sha256sum recovery-dl/recovery.img
 ```
 
+The workflow caches the built corsicanu/Lineage kernels (keyed on the HFS+
+fragment and `build-image.sh`) and the static HFS+ tools (keyed on
+`build-recovery-tools.sh`). When those inputs are unchanged, a full run skips
+the kernel/tools downloads and compilation and goes straight to the OrangeFox
+build. The OrangeFox sync/tree itself is still rebuilt on the runner, which is
+the dominant cost (~30-40 minutes); do not use a full run to iterate on
+`b2l-ios` or the tools.
+
+### Fast local iteration (no AOSP build)
+
+Once a working OrangeFox image exists (for example an Actions artifact), changes
+to `b2l-ios`, `mkfs.hfsplus`/`fsck.hfsplus` or the kernel can be tested by
+repacking that image locally in seconds:
+
+```sh
+recovery/repack-image.sh out/recovery-ci-9/recovery.img \
+  --kernel /path/to/extracted-kernel \
+  --out out/recovery-ci-9/recovery-fixed.img
+tools/host/verify-recovery-image.sh out/recovery-ci-9/recovery-fixed.img
+```
+
+`repack-image.sh` keeps the base header, dtbo and ramdisk entries, replaces the
+three `/sbin` tools with mode `0755`, replaces the kernel and recompresses the
+ramdisk. A full OrangeFox Actions run is only needed when the device/common
+BoardConfig, recovery root layout or AOSP-side recovery changes.
+
 Flashing RECOVERY is outside the guarded flash kit and still needs explicit
 approval plus a verified stock recovery backup.
 

@@ -67,7 +67,7 @@ case "$comp" in
 esac
 (cd "$work/root" && cpio -idm --no-absolute-filenames --quiet < "$work/ramdisk.cpio")
 
-[[ -e "$work/root/sbin/sh" ]] || { echo "base ramdisk has no /sbin/sh" >&2; exit 1; }
+[[ -e "$work/root/sbin/sh" || -L "$work/root/sbin/sh" ]] || { echo "base ramdisk has no /sbin/sh" >&2; exit 1; }
 echo "== install B2L tools into /sbin"
 install -m755 "$b2l_ios" "$work/root/sbin/b2l-ios"
 install -m755 "$tools/mkfs.hfsplus" "$work/root/sbin/mkfs.hfsplus"

@@ -86,17 +86,39 @@ jobs:
           recovery/install-to-devicetree.sh \
             "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" --dependencies
 
-      - name: Build HFS+ tools and b2l-ios
+      - name: Cache HFS+ tools
         if: inputs.include_hfs_tools
+        id: cache-hfs-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/recovery/root/sbin
+            ~/.cache/b2l-recovery/zigvenv
+          key: b2l-recovery-tools-v1-${{ hashFiles('tools/host/linux/build-recovery-tools.sh') }}
+
+      - name: Build HFS+ tools
+        if: inputs.include_hfs_tools && steps.cache-hfs-tools.outputs.cache-hit != 'true'
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           export PATH="$HOME/.local/bin:$PATH"
           tools/host/linux/build-recovery-tools.sh "$GITHUB_WORKSPACE/out/recovery/root/sbin"
+
+      - name: Install recovery root additions
+        if: inputs.include_hfs_tools
+        run: |
           recovery/install-to-devicetree.sh \
             "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte"
 
-      - name: Build recovery kernel (corsicanu 4.14.113 + HFS+)
+      - name: Cache corsicanu HFS+ kernel
         if: inputs.kernel == 'corsicanu-4.14.113-hfs'
+        id: cache-corsicanu-kernel
+        uses: actions/cache@v4
+        with:
+          path: out/recovery/corsicanu-Image
+          key: b2l-recovery-corsicanu-55f042627-hfs-v1-${{ hashFiles('recovery/kernel/hfsplus.fragment', 'recovery/kernel/build-image.sh') }}
+
+      - name: Build recovery kernel (corsicanu 4.14.113 + HFS+)
+        if: inputs.kernel == 'corsicanu-4.14.113-hfs' && steps.cache-corsicanu-kernel.outputs.cache-hit != 'true'
         env:
           KERNEL_REPO: corsicanu/android_kernel_samsung_universal9820
           KERNEL_COMMIT: 55f042627bb7030c93550faafa117674d32b21d1
@@ -109,14 +131,30 @@ jobs:
           IMAGE_OUT: ${{ github.workspace }}/out/recovery/corsicanu-Image
         run: |
           recovery/kernel/build-image.sh
+
+      - name: Install corsicanu HFS+ kernel
+        if: inputs.kernel == 'corsicanu-4.14.113-hfs'
+        run: |
           recovery/install-to-devicetree.sh \
             "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" \
             --kernel "$GITHUB_WORKSPACE/out/recovery/corsicanu-Image"
 
-      - name: Build recovery kernel (LineageOS 4.14.356 + HFS+)
+      - name: Cache LineageOS HFS+ kernel
         if: inputs.kernel == 'lineage-4.14.356-hfs'
+        id: cache-lineage-kernel
+        uses: actions/cache@v4
+        with:
+          path: out/recovery/Image
+          key: b2l-recovery-lineage-a412cfaf-hfs-v1-${{ hashFiles('recovery/kernel/hfsplus.fragment', 'recovery/kernel/build-image.sh') }}
+
+      - name: Build recovery kernel (LineageOS 4.14.356 + HFS+)
+        if: inputs.kernel == 'lineage-4.14.356-hfs' && steps.cache-lineage-kernel.outputs.cache-hit != 'true'
         run: |
           recovery/kernel/build-image.sh
+
+      - name: Install LineageOS HFS+ kernel
+        if: inputs.kernel == 'lineage-4.14.356-hfs'
+        run: |
           recovery/install-to-devicetree.sh \
             "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" \
             --kernel "$GITHUB_WORKSPACE/out/recovery/Image"
