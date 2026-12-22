@@ -32,13 +32,20 @@
 #define B2L_DSIM_LINK0     0x08
 #define B2L_DSIM_LINK1     0x0c
 #define B2L_DSIM_LINK3     0x14   /* bit0 PLL stable */
+#define B2L_DSIM_MIPI_STAT 0x18
+#define B2L_DSIM_DPHY_STAT 0x1c
+#define B2L_DSIM_CLK_CTRL  0x20
+#define B2L_DSIM_TIMEOUT   0x28
+#define B2L_DSIM_ESCMODE   0x2c
 #define B2L_DSIM_CONFIG    0x4c   /* bit18 display mode: 1 video */
-#define B2L_DSIM_INTSRC    0x50   /* write 1 to clear; bit18 RX data done */
+#define B2L_DSIM_INTSRC    0x50   /* write 1 to clear; bit28 PH FIFO empty, bit18 RX data done */
 #define B2L_DSIM_INTMSK    0x54
 #define B2L_DSIM_PKTHDR    0x58
 #define B2L_DSIM_PAYLOAD   0x5c
 #define B2L_DSIM_RXFIFO    0x60
+#define B2L_DSIM_SFR_CTRL  0x64
 #define B2L_DSIM_FIFOCTRL  0x68   /* bit12 RX empty, bit11 PH full, bit10 PH empty, bit9 PL full, bit8 PL empty */
+#define B2L_DSIM_CMD_CONFIG 0x80
 
 static volatile uint8_t *b2l_dsi;
 static IOMemoryMap *b2l_dsi_map;
@@ -60,12 +67,13 @@ static uint32_t b2l_dsi_rd(uint32_t off)
 }
 static void b2l_dsi_wr(uint32_t off, uint32_t v)
 {
-    *(volatile uint32_t *)(b2l_dsi + off) = v;
 #if defined(B2L_PANEL_HOST_TEST)
     b2l_panel_host_wr(off, v);
-#endif
+#else
+    *(volatile uint32_t *)(b2l_dsi + off) = v;
 #if defined(__arm64__)
     __asm__ volatile ("dsb sy" ::: "memory");   /* not on the Mac test (tests/test-panel-dcs.cpp) */
+#endif
 #endif
 }
 
@@ -90,9 +98,14 @@ static bool b2l_dsi_header(uint32_t id, uint32_t d0, uint32_t d1, bool bta)
 {
     if (b2l_dsi_dead) return false;
     if (!b2l_dsi_wait(B2L_DSIM_FIFOCTRL, 1u << 10, 50)) { b2l_dsi_fail("header FIFO not empty"); return false; }
+    /* LineageOS dsim_write_data clears SFR_PH_FIFO_EMPTY (INTSRC bit 28) before every header and waits for its
+     * completion. FIFOCTRL bit 10 can still read 1 just after the write, so waiting on it alone did not serialize
+     * the 0x37 max-return-size packet before the 0x06 read (boot-5: 1-byte 0x00 answers for ID and AOR). */
     b2l_dsi_wr(B2L_DSIM_INTSRC, 1u << 28);
     b2l_dsi_wr(B2L_DSIM_PKTHDR, (bta ? 1u << 24 : 0) | (d1 & 0xff) << 16 | (d0 & 0xff) << 8 | (id & 0xff));
-    if (!b2l_dsi_wait(B2L_DSIM_FIFOCTRL, 1u << 10, 50)) { b2l_dsi_fail("packet not sent in 50 ms"); return false; }
+    if (!b2l_dsi_wait(B2L_DSIM_INTSRC, 1u << 28, 50)) { b2l_dsi_fail("packet not sent in 50 ms"); return false; }
+    /* a long write's payload must be drained before the next command writes the payload FIFO */
+    if (id == 0x39 && !b2l_dsi_wait(B2L_DSIM_FIFOCTRL, 1u << 8, 50)) { b2l_dsi_fail("payload FIFO not empty after packet"); return false; }
     return true;
 }
 
@@ -149,7 +162,9 @@ static int b2l_dsi_read(uint8_t reg, unsigned n, uint8_t *out)
         default: b2l_dsi_fail("unknown answer type"); return -1;
         }
     }
-    if (got != (int)n) b2l_diag_record("B2L PANEL: read %02x asked %u got %d first %08x\n", reg, n, got, first);
+    if (got != (int)n)
+        b2l_diag_record("B2L PANEL: read %02x asked %u got %d first %08x fifo %08x intsrc %08x\n", reg, n, got, first,
+            b2l_dsi_rd(B2L_DSIM_FIFOCTRL), b2l_dsi_rd(B2L_DSIM_INTSRC));
     return got;
 }
 
@@ -321,8 +336,11 @@ static void b2l_panel_thread(void *, wait_result_t)
     /* B1L-0372: LINK_STATUS3 bit0 read 0 at 0371 with the panel lit: on the 9820 the PLL lock is a PHY register
      * (dsim_reg_is_pll_stable reads DSIM_PHY_PLL_STAT0), not mapped here. Checked instead: command mode, both
      * transmit FIFOs empty, and the clock lane not in ULPS (DPHY_STATUS bit9). */
-    uint32_t fifo = b2l_dsi_rd(B2L_DSIM_FIFOCTRL), dphy = b2l_dsi_rd(0x1c);
-    b2l_diag_record("B2L PANEL: DSIM mipi status %08x dphy status %08x\n", b2l_dsi_rd(0x18), dphy);
+    uint32_t fifo = b2l_dsi_rd(B2L_DSIM_FIFOCTRL), dphy = b2l_dsi_rd(B2L_DSIM_DPHY_STAT);
+    b2l_diag_record("B2L PANEL: DSIM mipi status %08x dphy status %08x\n", b2l_dsi_rd(B2L_DSIM_MIPI_STAT), dphy);
+    b2l_diag_record("B2L PANEL: DSIM regs sfr %08x esc %08x cmd %08x tout %08x clk %08x\n",
+        b2l_dsi_rd(B2L_DSIM_SFR_CTRL), b2l_dsi_rd(B2L_DSIM_ESCMODE), b2l_dsi_rd(B2L_DSIM_CMD_CONFIG),
+        b2l_dsi_rd(B2L_DSIM_TIMEOUT), b2l_dsi_rd(B2L_DSIM_CLK_CTRL));
     (void)link3;
     if (cfg & (1u << 18)) b2l_dsi_fail("video mode, not the command mode expected");
     else if ((fifo & 0x500) != 0x500) b2l_dsi_fail("transmit FIFOs not empty");
@@ -331,6 +349,8 @@ static void b2l_panel_thread(void *, wait_result_t)
     int npm = b2l_dsi_read(0x0A, 1, &pm), nid = -1, naor = -1;
     if (!b2l_dsi_dead) {
         bool k3 = b2l_key3(true);
+        b2l_diag_record("B2L PANEL: key3 %d fifo %08x intsrc %08x\n", k3,
+            b2l_dsi_rd(B2L_DSIM_FIFOCTRL), b2l_dsi_rd(B2L_DSIM_INTSRC));
         if (k3) {
             nid = b2l_dsi_read(0x04, 3, id);
             naor = b2l_dsi_read(0xB1, 2, aor);

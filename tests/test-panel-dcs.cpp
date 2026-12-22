@@ -28,14 +28,23 @@ struct RegWrite { uint32_t off, v; };
 static std::vector<RegWrite> writes;
 static std::vector<uint32_t> rxq;
 static bool simulate_reads;
+static bool sim_ph_stuck;      /* header FIFO never reports empty (INTSRC bit28 never set) */
+static bool sim_pl_stuck;      /* long-write payload FIFO never empties */
 static uint32_t sim_aor;
 
 extern "C" void b2l_panel_host_wr(uint32_t off, uint32_t v)
 {
     writes.push_back({off, v});
-    if (!simulate_reads || off != B2L_DSIM_PKTHDR) return;
+    if (off == B2L_DSIM_INTSRC) { regs[off / 4] &= ~v; return; }   /* write 1 to clear */
+    regs[off / 4] = v;
+    if (off == B2L_DSIM_PAYLOAD) { regs[B2L_DSIM_FIFOCTRL / 4] &= ~(1u << 8); return; }
+    if (off != B2L_DSIM_PKTHDR) return;
     uint32_t id = v & 0xff, reg = (v >> 8) & 0xff;
-    if (id != 0x06) return;
+    if (sim_ph_stuck) return;   /* header FIFO never empties: no SFR_PH_FIFO_EMPTY event */
+    if (id == 0x39 && !sim_pl_stuck) regs[B2L_DSIM_FIFOCTRL / 4] |= (1u << 8);
+    regs[B2L_DSIM_FIFOCTRL / 4] |= (1u << 10);
+    regs[B2L_DSIM_INTSRC / 4] |= (1u << 28);
+    if (!simulate_reads || id != 0x06) return;
     rxq.clear();
     if (reg == 0x04) {
         rxq.push_back(0x00031c);       /* long read, 3 bytes */
@@ -82,8 +91,20 @@ int main() {
     regs[B2L_DSIM_PAYLOAD / 4] = 0xdead;
     assert(!b2l_dsi_cmd(bad[0], 3) && b2l_dsi_dead && regs[B2L_DSIM_PAYLOAD / 4] == 0xdead);   // refused before the FIFO
     b2l_dsi_dead = false;
-    regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12);   // header FIFO never empties
+    regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12);   // payload FIFO never empties
     assert(!b2l_dsi_cmd(ok1, 3) && b2l_dsi_dead);
+    // the header wait uses INTSRC bit28, not the stale FIFOCTRL empty bit
+    b2l_dsi_dead = false;
+    regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
+    sim_ph_stuck = true;
+    assert(!b2l_dsi_cmd(ok1, 3) && b2l_dsi_dead);
+    sim_ph_stuck = false;
+    // a long write also waits for the payload FIFO to drain after its header
+    b2l_dsi_dead = false;
+    regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
+    sim_pl_stuck = true;
+    assert(!b2l_dsi_cmd(ok1, 3) && b2l_dsi_dead);
+    sim_pl_stuck = false;
     // S6E3FA7 reads unlock level 1+2+3 in order and lock 3+2+1 in reverse
     b2l_dsi_dead = false;
     regs[B2L_DSIM_FIFOCTRL / 4] = (1u << 12) | (1u << 10) | (1u << 8);
