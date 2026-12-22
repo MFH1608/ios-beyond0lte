@@ -104,9 +104,9 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_pac_fastcheck` | `osfmk/arm64/b2l_arm64e_compat.c:225` |
 | `b2l_pacga_pair` | `osfmk/arm64/b2l_arm64e_compat.c:231` |
 | `b2l_pacprof` | `osfmk/arm64/b2l_arm64e_compat.c:220` |
-| `b2l_panel` | `iokit/Kernel/arm/B2LPanel.h:310` |
-| `b2l_panel_delay` | `iokit/Kernel/arm/B2LPanel.h:261` |
-| `b2l_panel_test` | `iokit/Kernel/arm/B2LPanel.h:262` |
+| `b2l_panel` | `iokit/Kernel/arm/B2LPanel.h:344` |
+| `b2l_panel_delay` | `iokit/Kernel/arm/B2LPanel.h:291` |
+| `b2l_panel_test` | `iokit/Kernel/arm/B2LPanel.h:292` |
 | `b2l_perf` | `iokit/Kernel/arm/B2LFramebuffer.cpp:984` |
 | `b2l_product_id` | `iokit/Kernel/IOUserClient.cpp:2848`, `iokit/Kernel/arm/B2LPlatformExpert.cpp:200` |
 | `b2l_report_arm64e` | `osfmk/kern/host.c:237` |
