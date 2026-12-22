@@ -88,6 +88,31 @@ echo "== mkbootimg"
 mkdir -p "$(dirname "$out")"
 mkbootimg "${mk_args[@]}" -o "$work/new-recovery.img"
 
+# mkbootimg zeroes second_addr when no second stage is supplied, while the
+# stock Exynos image keeps second_offset in the header. Preserve every static
+# header field of the base image and verify they still match after patching.
+python3 - "$base" "$work/new-recovery.img" <<'PY'
+import struct, sys
+base_path, new_path = sys.argv[1], sys.argv[2]
+fmt = "<8s10I"
+b = open(base_path, "rb").read(2048)
+image = bytearray(open(new_path, "rb").read())
+bf = list(struct.unpack_from(fmt, b, 0))
+nf = list(struct.unpack_from(fmt, image, 0))
+# magic, kernel_addr, ramdisk_addr, second_size, second_addr, tags_addr,
+# page_size, header_version, os_version
+for i in (0, 2, 4, 5, 6, 7, 8, 9, 10):
+    nf[i] = bf[i]
+struct.pack_into(fmt, image, 0, *nf)
+# name/board, cmdline and extra_cmdline must be byte-identical
+for lo, hi, label in ((48, 64, "name/board"), (64, 576, "cmdline"),
+                      (608, 1632, "extra_cmdline")):
+    if b[lo:hi] != bytes(image[lo:hi]):
+        sys.exit(f"header {label} differs from base image")
+open(new_path, "wb").write(image)
+print(f"second_addr preserved: 0x{bf[6]:08x}")
+PY
+
 new_size=$(stat -c %s "$work/new-recovery.img")
 if (( new_size > part_size )); then
   echo "repacked image ($new_size) exceeds recovery partition ($part_size)" >&2
@@ -108,6 +133,12 @@ base_dtbo=$(sha256sum "$work/unpack/recovery_dtbo" 2>/dev/null | cut -d' ' -f1 |
 new_dtbo=$(sha256sum "$work/verify/recovery_dtbo" 2>/dev/null | cut -d' ' -f1 || true)
 [[ "$base_dtbo" = "$new_dtbo" ]] || {
   echo "recovery_dtbo changed after repack" >&2
+  exit 1
+}
+base_saddr=$(od -An -tx4 -j 28 -N 4 "$base" | tr -d ' \n')
+new_saddr=$(od -An -tx4 -j 28 -N 4 "$out" | tr -d ' \n')
+[[ "$base_saddr" = "$new_saddr" ]] || {
+  echo "second_addr changed after repack: $new_saddr != $base_saddr" >&2
   exit 1
 }
 case "$comp" in
