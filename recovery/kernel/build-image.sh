@@ -7,9 +7,18 @@
 #   AOSP_CLANG=/path/to/prebuilts/clang/host/linux-x86/clang-r563880/bin \
 #     KERNEL_SRC=... recovery/kernel/build-image.sh
 #
+# Alternate vendor kernels (e.g. corsicanu/android_kernel_samsung_universal9820
+# 4.14.113) may need:
+#   KERNEL_REPO=corsicanu/android_kernel_samsung_universal9820
+#   KERNEL_COMMIT=55f042627bb7030c93550faafa117674d32b21d1
+#   KERNEL_WORK_NAME=corsicanu CROSS_COMPILE=aarch64-linux-gnu-
+#   KERNEL_FIX_CLANG_PREFIX=1      append the cross prefix to clang's assembler
+#   KERNEL_DROP_BCMDHD_WERROR=1    keep bcmdhd's -Werror from undoing -Wno flags
+#   PLATFORM_VERSION=12            select bcmdhd_101_16 and Android 12 headers
+#
 # Defaults:
-#   KERNEL_SRC  out/kernel-src (tarball from the pinned LineageOS commit is
-#               downloaded into out/kernel-src.tar.gz when KERNEL_SRC is unset)
+#   KERNEL_REPO LineageOS/android_kernel_samsung_exynos9820 at the commit below
+#   KERNEL_SRC  out/$KERNEL_WORK_NAME-src (tarball downloaded when unset)
 #   OUT         out/recovery/kernel
 #   CC tools    system clang/ld.lld/llvm-*, or $AOSP_CLANG/{clang,ld.lld,...}
 #
@@ -93,22 +102,62 @@ fi
 [[ -f "$KERNEL_SRC/Makefile" ]] || { echo "not a kernel tree: $KERNEL_SRC" >&2; exit 1; }
 [[ -f "$KERNEL_SRC/arch/arm64/configs/$defconfig" ]] || { echo "missing $defconfig" >&2; exit 1; }
 
+# The corsicanu 4.14.113 tree predates the --prefix fix that makes clang call
+# the prefixed cross assembler (aarch64-linux-gnu-as) when -no-integrated-as is
+# set. Without it clang falls back to the host /usr/bin/as and rejects -EL.
+if [[ "${KERNEL_FIX_CLANG_PREFIX:-0}" == 1 ]]; then
+  python3 - "$KERNEL_SRC/Makefile" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+old = 'CLANG_FLAGS\t+= --prefix=$(GCC_TOOLCHAIN_DIR)\n'
+new = 'CLANG_FLAGS\t+= --prefix=$(GCC_TOOLCHAIN_DIR)$(notdir $(CROSS_COMPILE))\n'
+if old in text:
+    open(path, 'w').write(text.replace(old, new, 1))
+    print('== patched clang assembler prefix:', path)
+elif new not in text:
+    sys.exit('cannot find the CLANG_FLAGS --prefix line to patch')
+PY
+fi
+
+# bcmdhd adds "-Wall -Werror -Wstrict-prototypes" after KBUILD_CFLAGS/KCFLAGS,
+# so the warning suppressions below would be re-enabled as errors for that
+# driver. The vendor tree compiles fine with warnings; keep -Werror out of it.
+if [[ "${KERNEL_DROP_BCMDHD_WERROR:-0}" == 1 ]]; then
+  shopt -s nullglob
+  for mk in "$KERNEL_SRC"/drivers/net/wireless/broadcom/bcmdhd*/Makefile; do
+    if grep -q -- '-Wall -Werror -Wstrict-prototypes' "$mk"; then
+      sed -i 's/-Wall -Werror -Wstrict-prototypes/-Wall -Wstrict-prototypes/' "$mk"
+      echo "== dropped bcmdhd -Werror in ${mk#"$KERNEL_SRC"/}"
+    fi
+  done
+  shopt -u nullglob
+fi
+
 mkdir -p "$out"
-# Newer clang releases add warnings (e.g. clang 23's -Wunused-but-set-global)
-# that this 4.14 vendor tree treats as errors under -Werror. Disable only the
-# warnings the selected compiler actually knows about.
+# Newer clang releases add warnings (e.g. clang 23's -Wunused-but-set-global
+# and the C99 removal of implicit int/strict prototypes in old vendor code)
+# that this 4.14 tree promotes to errors. Downgrade only the warnings the
+# selected compiler actually knows about.
 extra_kcflags=${KCFLAGS:-}
 make_opts=(-C "$KERNEL_SRC" O="$out" ARCH=arm64
   CC="$cc" LD="$ld" AR="$ar" NM="$nm"
   OBJCOPY="$objcopy" OBJDUMP="$objdump" STRIP="$strip")
-if echo 'int b2l_warning_probe;' | "$cc" -Wno-unused-but-set-global -Werror \
-     -Werror=unknown-warning-option -x c -c -o /dev/null - >/dev/null 2>&1; then
-  extra_kcflags="${extra_kcflags:+$extra_kcflags }-Wno-unused-but-set-global"
-  # bcmdhd appends "-Wall -Werror" to ccflags-y, after KBUILD_CFLAGS/KCFLAGS,
-  # so a -Wno flag there would be re-enabled. Drop -Werror for the one file
-  # that trips clang 23's -Wunused-but-set-global instead.
-  make_opts+=(CFLAGS_REMOVE_dhd_debug.o=-Werror)
-fi
+for flag in -Wno-unused-but-set-global \
+            -Wno-error=strict-prototypes \
+            -Wno-error=implicit-int \
+            -Wno-error=incompatible-pointer-types; do
+  if echo 'int b2l_warning_probe;' | "$cc" "$flag" -Werror \
+       -Werror=unknown-warning-option -x c -c -o /dev/null - >/dev/null 2>&1; then
+    extra_kcflags="${extra_kcflags:+$extra_kcflags }$flag"
+    if [[ "$flag" == -Wno-unused-but-set-global ]]; then
+      # Lineage bcmdhd appends "-Wall -Werror" after KBUILD_CFLAGS/KCFLAGS,
+      # so a -Wno flag there would be re-enabled. Drop -Werror for the one
+      # file that trips clang 23's -Wunused-but-set-global instead.
+      make_opts+=(CFLAGS_REMOVE_dhd_debug.o=-Werror)
+    fi
+  fi
+done
 if [[ -n "$extra_kcflags" ]]; then
   make_opts+=(KCFLAGS="$extra_kcflags")
   echo "== extra KCFLAGS: $extra_kcflags"

@@ -41,6 +41,15 @@ jobs:
       - name: Checkout builder scripts
         uses: actions/checkout@v4
 
+      - name: Artifact password present
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          [[ ${#B2L_ARTIFACT_PASSWORD} -ge 12 ]] || {
+            echo "::error::Set the B2L_ARTIFACT_PASSWORD repository secret (12+ characters)."
+            exit 1
+          }
+
       - name: Free disk space
         uses: rokibhasansagar/slimhub_actions@main
 
@@ -93,6 +102,9 @@ jobs:
           KERNEL_COMMIT: 55f042627bb7030c93550faafa117674d32b21d1
           KERNEL_WORK_NAME: corsicanu
           CROSS_COMPILE: aarch64-linux-gnu-
+          KERNEL_FIX_CLANG_PREFIX: 1
+          KERNEL_DROP_BCMDHD_WERROR: 1
+          PLATFORM_VERSION: 12
           OUT: ${{ github.workspace }}/out/corsicanu-kernel
           IMAGE_OUT: ${{ github.workspace }}/out/recovery/corsicanu-Image
         run: |
@@ -118,22 +130,33 @@ jobs:
           lunch twrp_beyond0lte-eng
           mka adbd recoveryimage
 
-      - name: Collect artifacts
+      - name: Collect recovery image
         run: |
           cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/out/target/product/beyond0lte"
           ls -lh recovery.img
           cp recovery.img "$GITHUB_WORKSPACE/recovery.img"
-          tar -cf "$GITHUB_WORKSPACE/recovery.tar" recovery.img
           cd "$GITHUB_WORKSPACE"
           sha256sum recovery.img > recovery.img.sha256
           cat recovery.img.sha256
+
+      - name: Encrypt (7z AES-256, encrypted file names)
+        env:
+          B2L_ARTIFACT_PASSWORD: ${{ secrets.B2L_ARTIFACT_PASSWORD }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          7zz a -t7z -mhe=on -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z \
+            recovery.img recovery.img.sha256 >/dev/null
+          7zz t -p"$B2L_ARTIFACT_PASSWORD" beyond0lte-ios-recovery.7z >/dev/null
+          sha256sum beyond0lte-ios-recovery.7z > beyond0lte-ios-recovery.7z.sha256
+          ls -lh beyond0lte-ios-recovery.7z
+          cat beyond0lte-ios-recovery.7z.sha256
 
       - name: Upload recovery image
         uses: actions/upload-artifact@v4
         with:
           name: beyond0lte-ios-recovery-${{ github.run_number }}
-          path: |
-            recovery.img
-            recovery.tar
-            recovery.img.sha256
+          retention-days: 30
           if-no-files-found: error
+          path: |
+            beyond0lte-ios-recovery.7z
+            beyond0lte-ios-recovery.7z.sha256
