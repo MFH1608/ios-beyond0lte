@@ -300,6 +300,13 @@ static void b2l_panel_link(uint32_t start)
     }
 }
 
+/* The bootloader can leave an AOR outside the normal table (S6E3FA7 init writes 0x000C). Link from the nearest
+ * writable table value; every write still goes through the closed list, so the start value itself is never sent. */
+static uint32_t b2l_panel_link_start(uint32_t start)
+{
+    return start < B2L_AOR_MIN ? B2L_AOR_MIN : start > B2L_AOR_MAX ? B2L_AOR_MAX : start;
+}
+
 static void b2l_panel_thread(void *, wait_result_t)
 {
     uint32_t delay = 2, test = 0;   /* B1L-0372: the 0371 test is off by default */
@@ -332,27 +339,32 @@ static void b2l_panel_thread(void *, wait_result_t)
     }
     b2l_diag_record("B2L PANEL: power mode (%d) %02x, id (%d) %02x %02x %02x\n", npm, pm, nid, id[0], id[1], id[2]);
     uint32_t start = (uint32_t)aor[0] << 8 | aor[1];
+    bool in_range = naor == 2 && start >= B2L_AOR_MIN && start <= B2L_AOR_MAX;
     b2l_diag_record("B2L PANEL: start AOR (%d) %04x\n", naor, start);
-    if (!test || b2l_dsi_dead || naor != 2 || start < B2L_AOR_MIN || start > B2L_AOR_MAX) {
+    if (test && !b2l_dsi_dead && in_range) {
+        uint32_t medium = start == B2L_AOR_MEDIUM ? B2L_AOR_MEDIUM - 0x100u : B2L_AOR_MEDIUM;
+        bool ok = b2l_panel_set_aor(medium);
         IOLockUnlock(b2l_dsi_lock);
-        if (!b2l_dsi_dead && naor == 2 && start >= B2L_AOR_MIN && start <= B2L_AOR_MAX) {
-            b2l_diag_record("B2L PANEL: slider linked, start AOR %04x, range %04x..%04x\n", start, B2L_AOR_MIN, B2L_AOR_MAX);
-            b2l_panel_link(start);
-            return;
-        }
-        b2l_diag_record("B2L PANEL: slider not linked (start value unknown): the panel keeps the bootloader's brightness\n");
+        if (ok) IOSleep(3000);
+        IOLockLock(b2l_dsi_lock);
+        bool back = false;
+        for (int t = 0; t < 3 && !back; t++) { b2l_dsi_dead = false; back = b2l_panel_set_aor(start); }   /* the start value is always put back */
+        b2l_dsi_dead = b2l_dsi_dead || !ok || !back;
+        b2l_diag_record("B2L PANEL: test %s, start AOR %s\n", ok ? "done" : "FAILED", back ? "restored" : "NOT restored");
+        IOLockUnlock(b2l_dsi_lock);
         return;
     }
-    uint32_t medium = start == B2L_AOR_MEDIUM ? B2L_AOR_MEDIUM - 0x100u : B2L_AOR_MEDIUM;
-    bool ok = b2l_panel_set_aor(medium);
     IOLockUnlock(b2l_dsi_lock);
-    if (ok) IOSleep(3000);
-    IOLockLock(b2l_dsi_lock);
-    bool back = false;
-    for (int t = 0; t < 3 && !back; t++) { b2l_dsi_dead = false; back = b2l_panel_set_aor(start); }   /* the start value is always put back */
-    b2l_dsi_dead = b2l_dsi_dead || !ok || !back;
-    b2l_diag_record("B2L PANEL: test %s, start AOR %s\n", ok ? "done" : "FAILED", back ? "restored" : "NOT restored");
-    IOLockUnlock(b2l_dsi_lock);
+    if (!b2l_dsi_dead && naor == 2) {
+        uint32_t cur = b2l_panel_link_start(start);
+        if (cur != start)
+            b2l_diag_record("B2L PANEL: slider linked, start AOR %04x clamped to %04x, range %04x..%04x\n", start, cur, B2L_AOR_MIN, B2L_AOR_MAX);
+        else
+            b2l_diag_record("B2L PANEL: slider linked, start AOR %04x, range %04x..%04x\n", start, B2L_AOR_MIN, B2L_AOR_MAX);
+        b2l_panel_link(cur);
+        return;
+    }
+    b2l_diag_record("B2L PANEL: slider not linked (start value unknown): the panel keeps the bootloader's brightness\n");
 }
 
 static void b2l_panel_start(void)

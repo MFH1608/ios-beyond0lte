@@ -131,6 +131,13 @@ int main() {
     assert(b2l_aor_for(0) == b2l_bl_aor[0] && b2l_aor_for(1u << 16) == b2l_bl_aor[0] && b2l_aor_for(1060u << 16) == b2l_bl_aor[63] && b2l_aor_for(2175u << 16) == b2l_bl_aor[63]);
     assert(b2l_bl_aor[0] >= B2L_AOR_MAX - 4 && b2l_bl_aor[0] <= B2L_AOR_MAX);
     assert(b2l_bl_aor[63] >= B2L_AOR_MIN && b2l_bl_aor[63] <= B2L_AOR_MIN + 4);
+    // bootloader start values outside the normal table are clamped for the slider, never written
+    assert(b2l_panel_link_start(0x0000) == B2L_AOR_MIN);
+    assert(b2l_panel_link_start(0x000C) == B2L_AOR_MIN);   // S6E3FA7 init AOR
+    assert(b2l_panel_link_start(B2L_AOR_MIN) == B2L_AOR_MIN);
+    assert(b2l_panel_link_start(0x04B2) == 0x04B2);
+    assert(b2l_panel_link_start(B2L_AOR_MAX) == B2L_AOR_MAX);
+    assert(b2l_panel_link_start(0xFFFF) == B2L_AOR_MAX);
     { uint32_t m = B2L_PANEL_VTOTAL - b2l_aor_for(33u << 16); assert(m > 300 && m < 400); }   // ~sqrt(1060) nits -> ~sqrt(47*(vtotal-20)) lines
     // S10e build 27: brightness-nits is 16.16 at every level; plain nits <= 2000 kept for hand tests
     assert(b2l_bl_nits_from_raw(11365869) == 11365869 && b2l_bl_nits_from_raw(672751) == 672751);
