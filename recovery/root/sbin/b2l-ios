@@ -94,15 +94,26 @@ is_mounted() {
 }
 
 # magic_hex DEVICE OFFSET LENGTH
+# TWRP's busybox od rejects -A/-t, so prefer xxd (toybox) and hexdump.
 magic_hex() {
+  if command -v xxd >/dev/null 2>&1; then
+    mh_out=$(xxd -p -l "$3" -s "$2" "$1" 2>/dev/null | tr -d ' \n\r')
+    if [ -n "$mh_out" ]; then echo "$mh_out"; return 0; fi
+  fi
+  if command -v hexdump >/dev/null 2>&1; then
+    mh_out=$(dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | \
+      hexdump -v -e '1/1 "%02x"' 2>/dev/null | tr -d ' \n\r')
+    if [ -n "$mh_out" ]; then echo "$mh_out"; return 0; fi
+  fi
   if command -v od >/dev/null 2>&1; then
-    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | od -An -tx1 | tr -d ' \n\r'
-  elif command -v hexdump >/dev/null 2>&1; then
-    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | hexdump -v -e '1/1 "%02x"' | tr -d ' \n\r'
+    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | \
+      od -An -tx1 2>/dev/null | tr -d ' \n\r'
   fi
 }
 
 fs_type() {
+  ft_m=$(magic_hex "$1" 0 8)
+  if [ "$ft_m" = "414e44524f494421" ]; then echo "Android boot image"; return 0; fi
   ft_m=$(magic_hex "$1" 1024 2)
   case "$ft_m" in
     482b) echo "HFS+"; return 0 ;;
