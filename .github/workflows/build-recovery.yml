@@ -126,8 +126,10 @@ jobs:
           cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
           export FOX_BUILD_DEVICE=beyond0lte
           export ALLOW_MISSING_DEPENDENCIES=true
+          set -x
           source build/envsetup.sh
           lunch twrp_beyond0lte-eng
+          set +x
           mka adbd recoveryimage
 
       - name: Collect recovery image
