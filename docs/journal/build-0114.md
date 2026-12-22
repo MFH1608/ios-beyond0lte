@@ -45,4 +45,19 @@ Post-repair verification (all read-only):
 - No `/tmp/b2l-dm-*` node, dm device or B2L mount remained.
 
 The user confirmed steps 1–2 (iOS touch and USB host-side) were verified
-before the repair. The repaired USERDATA has not yet been boot-tested in iOS.
+before the repair.
+
+## Boot test after repair
+
+The phone booted iOS again and returned to recovery. Pulled
+`out/logs/ios26-23G90-boot3.log` read-only (epoch 8, 2484 valid records,
+8,096,577 text bytes) and rechecked both volumes read-only:
+
+- `b2l-ios fsck userdata`: `The volume B2LIOSROOT appears to be OK.` (rc 0);
+  the hardlink warning did not return after this boot.
+- `b2l-ios fsck system`: OK, rc 0.
+- Touch: `invalid=0`, `transfer_failures=0`, `max_work_us` about 2.1–5.6 ms.
+- USB: high-speed CDC ACM configured and host `SET_LINE_CODING` received.
+- 11 `B2L CRASH` entries were shutdown-only after
+  `System shutdown initiated by: SpringBoard[27]`.
+- No dm node, dm device or B2L mount remained.
