@@ -1,0 +1,138 @@
+# Build the iOS-aware OrangeFox recovery for beyond0lte on a GitHub runner,
+# following the pattern of R0Xofficial/Recovery-Builders (OrangeFox.yml).
+#
+# The device/common trees are the MFH1608 forks (fox_12.1). The recovery kernel
+# is rebuilt with CONFIG_HFSPLUS_FS=y, and static aarch64 hfsprogs + b2l-ios are
+# installed into the ramdisk by recovery/install-to-devicetree.sh.
+#
+# Nothing is flashed here: the recovery.img is uploaded as an Actions artifact.
+name: Build iOS-aware OrangeFox recovery (beyond0lte)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel:
+        description: 'Recovery kernel to embed'
+        required: true
+        default: 'corsicanu-4.14.113-hfs'
+        type: choice
+        options:
+          - corsicanu-4.14.113-hfs
+          - lineage-4.14.356-hfs
+          - device-tree-prebuilt
+      include_hfs_tools:
+        description: 'Build and include mkfs.hfsplus/fsck.hfsplus and b2l-ios'
+        required: true
+        default: true
+        type: boolean
+      device_tree_branch:
+        description: 'beyond0lte device tree branch'
+        required: true
+        default: 'fox_12.1'
+
+jobs:
+  build:
+    name: Build OrangeFox recovery (beyond0lte)
+    runs-on: ubuntu-latest
+    if: github.event.repository.owner.id == github.event.sender.id
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Add swap
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 24
+
+      - name: Build environment
+        run: |
+          sudo apt-get update
+          git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts /tmp/OrangeFox-scripts
+          sudo bash /tmp/OrangeFox-scripts/setup/android_build_env.sh
+          command -v clang >/dev/null || sudo apt-get install -y clang lld llvm
+
+      - name: Sync OrangeFox fox_12.1
+        run: |
+          git config --global user.name "b2l-recovery-builder"
+          git config --global user.email "b2l-recovery-builder@localhost"
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git /tmp/orangefox-sync
+          cd /tmp/orangefox-sync
+          ./orangefox_sync.sh --branch 12.1 --path "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
+
+      - name: Clone device trees
+        run: |
+          cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
+          git clone -b "${{ inputs.device_tree_branch }}" \
+            https://github.com/MFH1608/android_device_samsung_beyond0lte-ios \
+            device/samsung/beyond0lte
+          git clone -b fox_12.1 \
+            https://github.com/MFH1608/android_device_samsung_exynos9820-common-ios \
+            device/samsung/exynos9820-common
+          cd "$GITHUB_WORKSPACE"
+          recovery/install-to-devicetree.sh \
+            "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" --dependencies
+
+      - name: Build HFS+ tools and b2l-ios
+        if: inputs.include_hfs_tools
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          tools/host/linux/build-recovery-tools.sh "$GITHUB_WORKSPACE/out/recovery/root/sbin"
+          recovery/install-to-devicetree.sh \
+            "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte"
+
+      - name: Build recovery kernel (corsicanu 4.14.113 + HFS+)
+        if: inputs.kernel == 'corsicanu-4.14.113-hfs'
+        env:
+          KERNEL_REPO: corsicanu/android_kernel_samsung_universal9820
+          KERNEL_COMMIT: 55f042627bb7030c93550faafa117674d32b21d1
+          KERNEL_WORK_NAME: corsicanu
+          OUT: ${{ github.workspace }}/out/corsicanu-kernel
+          IMAGE_OUT: ${{ github.workspace }}/out/recovery/corsicanu-Image
+        run: |
+          recovery/kernel/build-image.sh
+          recovery/install-to-devicetree.sh \
+            "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" \
+            --kernel "$GITHUB_WORKSPACE/out/recovery/corsicanu-Image"
+
+      - name: Build recovery kernel (LineageOS 4.14.356 + HFS+)
+        if: inputs.kernel == 'lineage-4.14.356-hfs'
+        run: |
+          recovery/kernel/build-image.sh
+          recovery/install-to-devicetree.sh \
+            "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/device/samsung/beyond0lte" \
+            --kernel "$GITHUB_WORKSPACE/out/recovery/Image"
+
+      - name: Build recovery image
+        run: |
+          cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1"
+          export FOX_BUILD_DEVICE=beyond0lte
+          export ALLOW_MISSING_DEPENDENCIES=true
+          source build/envsetup.sh
+          lunch twrp_beyond0lte-eng
+          mka adbd recoveryimage
+
+      - name: Collect artifacts
+        run: |
+          cd "$GITHUB_WORKSPACE/OrangeFox/fox_12.1/out/target/product/beyond0lte"
+          ls -lh recovery.img
+          cp recovery.img "$GITHUB_WORKSPACE/recovery.img"
+          tar -cf "$GITHUB_WORKSPACE/recovery.tar" recovery.img
+          cd "$GITHUB_WORKSPACE"
+          sha256sum recovery.img > recovery.img.sha256
+          cat recovery.img.sha256
+
+      - name: Upload recovery image
+        uses: actions/upload-artifact@v4
+        with:
+          name: beyond0lte-ios-recovery-${{ github.run_number }}
+          path: |
+            recovery.img
+            recovery.tar
+            recovery.img.sha256
+          if-no-files-found: error

@@ -16,8 +16,10 @@
 # Result: out/recovery/Image (copy to the device tree's prebuilt/Image).
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-commit=a412cfaf86b980ce35cae96a35f678c8ea551575
-defconfig=exynos9820-beyond0lte_defconfig
+kernel_repo=${KERNEL_REPO:-LineageOS/android_kernel_samsung_exynos9820}
+commit=${KERNEL_COMMIT:-a412cfaf86b980ce35cae96a35f678c8ea551575}
+defconfig=${KERNEL_DEFCONFIG:-exynos9820-beyond0lte_defconfig}
+work=${KERNEL_WORK_NAME:-kernel}
 fragment="$repo/recovery/kernel/hfsplus.fragment"
 out=${OUT:-$repo/out/recovery/kernel}
 image_out=${IMAGE_OUT:-$repo/out/recovery/Image}
@@ -74,18 +76,19 @@ else
 fi
 
 if [[ -z "${KERNEL_SRC:-}" ]]; then
-  tarball="$repo/out/kernel-src.tar.gz"
-  if [[ ! -d "$repo/out/kernel-src" ]]; then
+  src_dir="$repo/out/$work-src"
+  tarball="$src_dir.tar.gz"
+  if [[ ! -d "$src_dir" ]]; then
     mkdir -p "$repo/out"
     if [[ ! -f "$tarball" ]]; then
-      echo "== downloading kernel source ($commit)"
+      echo "== downloading kernel source $kernel_repo@$commit"
       curl -fL -C - --retry 10 --retry-delay 3 -o "$tarball" \
-        "https://codeload.github.com/LineageOS/android_kernel_samsung_exynos9820/tar.gz/$commit"
+        "https://codeload.github.com/$kernel_repo/tar.gz/$commit"
     fi
-    mkdir -p "$repo/out/kernel-src"
-    tar xzf "$tarball" -C "$repo/out/kernel-src" --strip-components=1
+    mkdir -p "$src_dir"
+    tar xzf "$tarball" -C "$src_dir" --strip-components=1
   fi
-  KERNEL_SRC=$repo/out/kernel-src
+  KERNEL_SRC=$src_dir
 fi
 [[ -f "$KERNEL_SRC/Makefile" ]] || { echo "not a kernel tree: $KERNEL_SRC" >&2; exit 1; }
 [[ -f "$KERNEL_SRC/arch/arm64/configs/$defconfig" ]] || { echo "missing $defconfig" >&2; exit 1; }
