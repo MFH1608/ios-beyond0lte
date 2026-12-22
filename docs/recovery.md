@@ -44,6 +44,41 @@ No `BoardConfig.mk`, `device.mk`, `recovery.fstab`, partition table or GPT
 change is required: AOSP copies `$(TARGET_DEVICE_DIR)/recovery/root` into the
 recovery ramdisk (`core/Makefile`, `recovery_root_private`).
 
+## GitHub Actions build
+
+`.github/workflows/build-recovery.yml` builds the full OrangeFox image on a
+runner, using the same `slimhub`/swap/`orangefox_sync.sh --branch 12.1` pattern
+as `R0Xofficial/Recovery-Builders`. It is manual (`workflow_dispatch`):
+
+| Input | Meaning |
+| --- | --- |
+| `kernel` | `corsicanu-4.14.113-hfs`, `lineage-4.14.356-hfs`, or the device tree's `prebuilt/Image` |
+| `include_hfs_tools` | cross-build and install `mkfs.hfsplus`/`fsck.hfsplus` plus `b2l-ios` |
+| `device_tree_branch` | branch of `MFH1608/android_device_samsung_beyond0lte-ios`, normally `fox_12.1` |
+
+The default kernel is `corsicanu/android_kernel_samsung_universal9820` at
+`55f042627` (`4.14.113`), the same kernel as the stock TWRP image whose ADB/USB
+enumeration works. It is rebuilt with the HFS+ fragment. The workflow installs
+the cross binutils, passes `CROSS_COMPILE=aarch64-linux-gnu-` and
+`PLATFORM_VERSION=12`, fixes the old kernel's `CLANG_FLAGS --prefix` so clang
+invokes `aarch64-linux-gnu-as`, and drops bcmdhd's `-Werror` so clang 18/23
+warnings do not abort the vendor tree. The `4.14.356` option is kept only for
+comparison; that kernel previously broke USB enumeration in recovery.
+
+`recovery.img` and its SHA-256 are uploaded only inside
+`beyond0lte-ios-recovery.7z`, encrypted with 7z AES-256 and encrypted file
+names using the `B2L_ARTIFACT_PASSWORD` repository secret. Nothing is flashed:
+
+```sh
+gh run download <run-id> --repo MFH1608/ios-beyond0lte -D recovery-dl
+7z x -p"$(cat ~/.config/b2l-artifact-password)" -orecovery-dl \
+  recovery-dl/*/beyond0lte-ios-recovery.7z
+sha256sum recovery-dl/recovery.img
+```
+
+Flashing RECOVERY is outside the guarded flash kit and still needs explicit
+approval plus a verified stock recovery backup.
+
 ## Host packages
 
 The kernel is built with clang/lld + LLVM binutils and needs `bc` (timeconst.h),
@@ -56,11 +91,13 @@ turned off in the fragment. Recovery does not use them, and with them on the
 build also compiles `scripts/extract-cert`, which no longer links against the
 OpenSSL 3.6+ package on this host (`ENGINE_*` was removed).
 
-Clang 23 also adds `-Wunused-but-set-global`, which the 4.14 vendor tree turns
-into an error in `bcmdhd_101_16/dhd_debug.c` (its Makefile appends `-Wall
--Werror` after `KCFLAGS`). `build-image.sh` detects that flag, keeps the
-warning disabled for the rest of the tree, and removes `-Werror` only for that
-one object.
+Clang 23 also adds `-Wunused-but-set-global` and treats C99 implicit `int` /
+prototype-less functions as diagnostics in old vendor code. `build-image.sh`
+probes and disables only the flags the selected compiler knows. The Lineage
+bcmdhd Makefile appends `-Wall -Werror` after `KCFLAGS`, so the script removes
+`-Werror` for `dhd_debug.o`; the corsicanu tree additionally needs
+`KERNEL_DROP_BCMDHD_WERROR=1`, which drops `-Werror` from the bcmdhd Makefile
+for the whole driver.
 
 ## Kernel
 
