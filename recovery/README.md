@@ -14,8 +14,9 @@ mount and write the partitions that the XNU/UEFI loader boots from.
 | --- | --- |
 | `kernel/hfsplus.fragment` | `CONFIG_HFSPLUS_FS=y` (+ NLS UTF-8) merged into `exynos9820-beyond0lte_defconfig` |
 | `kernel/build-image.sh` | Reproducible LineageOS kernel build at pinned commit `a412cfaf86b9`, verifies HFS+ is built-in |
-| `root/system/bin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
+| `root/sbin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
 | `install-to-devicetree.sh` | Copies `recovery/root` (+ optional kernel) into a device tree checkout |
+| `repack-image.sh` | Repacks an existing TWRP/OrangeFox `recovery.img` with the new kernel and tools (no AOSP build) |
 | `devicetree/` | Notes for the two OrangeFox forks (no `BoardConfig` change is needed) |
 
 The static `mkfs.hfsplus`/`fsck.hfsplus` binaries are built by
@@ -31,11 +32,13 @@ tools/host/linux/build-recovery-tools.sh
 #    A 4.14 kernel needs GNU make 4.3; see docs/recovery.md when make is 4.4+.
 MAKE_BIN="$HOME/.local/make-4.3/bin/make" recovery/kernel/build-image.sh
 
-# 3. install into the device tree checkout
+# 3a. fast path: repack an existing TWRP/OrangeFox recovery image
+recovery/repack-image.sh /path/to/base-recovery.img
+# -> out/recovery/recovery.img (67,633,152 bytes)
+
+# 3b. or install into the device tree checkout and build OrangeFox
 recovery/install-to-devicetree.sh ~/fox_12.1/device/samsung/beyond0lte \
   --kernel out/recovery/Image --dependencies
-
-# 4. build the recovery in the OrangeFox 12.1 tree
 cd ~/fox_12.1
 export FOX_BUILD_DEVICE=beyond0lte
 source build/envsetup.sh

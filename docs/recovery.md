@@ -35,8 +35,9 @@ OrangeFox partition layout and UI already work.
 | `recovery/kernel/hfsplus.fragment` | `CONFIG_HFSPLUS_FS=y`, `CONFIG_HFSPLUS_FS_POSIX_ACL=y`, `CONFIG_NLS_UTF8=y` |
 | `recovery/kernel/build-image.sh` | Downloads/uses the pinned kernel, merges the fragment, builds `Image`, verifies HFS+ is built-in |
 | `tools/host/linux/build-recovery-tools.sh` | Cross-builds static aarch64 `mkfs.hfsplus`/`fsck.hfsplus` from hfsprogs with Zig's musl |
-| `recovery/root/system/bin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
+| `recovery/root/sbin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
 | `recovery/install-to-devicetree.sh` | Copies the ramdisk files, optional kernel and dependency update into a device tree |
+| `recovery/repack-image.sh` | Replaces the kernel and adds the tools to an existing TWRP/OrangeFox `recovery.img` without an AOSP build |
 | `recovery/devicetree/README.md` | What does and does not need changing in the OrangeFox forks |
 
 No `BoardConfig.mk`, `device.mk`, `recovery.fstab`, partition table or GPT
@@ -95,7 +96,7 @@ The script:
    `recovery/kernel/hfsplus.fragment` and `olddefconfig`,
 3. refuses to continue unless `.config` keeps `CONFIG_HFSPLUS_FS=y` and
    `CONFIG_NLS_UTF8=y`,
-4. builds `Image` and checks `fs/hfsplus/built-in.a` and
+4. builds `Image` and checks `fs/hfsplus/built-in.o` and
    `hfsplus_fill_super` in `System.map`,
 5. copies the result to `out/recovery/Image`.
 
@@ -109,7 +110,7 @@ ramdisk. See `docs/journal/build-0106.md`.
 
 ```sh
 tools/host/linux/build-recovery-tools.sh
-# -> out/recovery/root/system/bin/{mkfs.hfsplus,fsck.hfsplus}
+# -> out/recovery/root/sbin/{mkfs.hfsplus,fsck.hfsplus}
 ```
 
 These are aarch64 static ELF binaries (musl + compiler-rt, no shared libraries),
@@ -125,6 +126,24 @@ built from `diskdev_cmds-540.1.linux3` with the Fedora patches plus local fixes:
 Zig is used only as a cross compiler (`zig cc -target aarch64-linux-musl`);
 the wheel is cached in `~/.cache/b2l-recovery/zigvenv` when `zig` is not
 installed.
+
+## Repack an existing recovery image
+
+When an OrangeFox/AOSP build tree is not available, the existing TWRP/OrangeFox
+image can be repacked with the new kernel and tools in a few seconds:
+
+```sh
+recovery/repack-image.sh /path/to/base-recovery.img
+# -> out/recovery/recovery.img (67,633,152 bytes, padded)
+```
+
+`repack-image.sh` uses `unpack_bootimg`/`mkbootimg` from the host, keeps the
+base header (offsets, cmdline, `os_version`, `recovery_dtbo`) and ramdisk,
+replaces the kernel, adds `/sbin/b2l-ios`, `/sbin/mkfs.hfsplus` and
+`/sbin/fsck.hfsplus` (TWRP's recovery binaries live in `/sbin`), recompresses
+the LZMA ramdisk and verifies the result by unpacking it again. It refuses an
+image larger than the recovery partition and pads the rest with zeros. The
+script does not flash anything.
 
 ## Install into the device tree
 
@@ -190,8 +209,9 @@ and `/tmp` is impractical.
 
 ## Test plan
 
-1. Build the tools and kernel, install into the device tree, build the recovery
-   and check the image size stays under 67,633,152 bytes.
+1. Build the tools and kernel, then either repack an existing recovery image
+   (`recovery/repack-image.sh`) or install into the device tree and build the
+   OrangeFox image; check the size stays at or under 67,633,152 bytes.
 2. Only with explicit approval, flash the built recovery image to the phone's
    recovery partition using Heimdall/TWRP (verify the recovery partition name
    and size first; never repartition). This is separate from the guarded

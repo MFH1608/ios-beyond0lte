@@ -1,4 +1,4 @@
-#!/system/bin/sh
+#!/sbin/sh
 # SPDX-License-Identifier: BSD-2-Clause
 # b2l-ios — inspect, check, mount and flash the B2L iOS HFS+ partitions from
 # OrangeFox/TWRP on the Galaxy S10e (beyond0lte, SM-G970F).
@@ -21,8 +21,8 @@
 #   B2L_ALLOW_ANY_IMAGE=yes skip the HFS+/ANDROID! image-magic guard (discouraged)
 
 PROG=b2l-ios
-FSCK=/system/bin/fsck.hfsplus
-MKFS=/system/bin/mkfs.hfsplus
+FSCK=/sbin/fsck.hfsplus
+MKFS=/sbin/mkfs.hfsplus
 MNT_ROOT=/mnt/b2l-ios
 
 BOOT_BLK=/dev/block/sda14

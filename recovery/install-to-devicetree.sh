@@ -39,21 +39,21 @@ grep -q 'beyond0lte' "$dest/AndroidProducts.mk" || {
   exit 1
 }
 
-mkdir -p "$dest/recovery/root/system/bin"
-install -m755 "$repo/recovery/root/system/bin/b2l-ios" "$dest/recovery/root/system/bin/b2l-ios"
+mkdir -p "$dest/recovery/root/sbin"
+install -m755 "$repo/recovery/root/sbin/b2l-ios" "$dest/recovery/root/sbin/b2l-ios"
 for b in mkfs.hfsplus fsck.hfsplus; do
-  for src in "$repo/recovery/root/system/bin/$b" "$repo/out/recovery/root/system/bin/$b"; do
+  for src in "$repo/recovery/root/sbin/$b" "$repo/out/recovery/root/sbin/$b"; do
     if [[ -f "$src" ]]; then
-      install -m755 "$src" "$dest/recovery/root/system/bin/$b"
+      install -m755 "$src" "$dest/recovery/root/sbin/$b"
       echo "installed $b"
       break
     fi
   done
-  [[ -f "$dest/recovery/root/system/bin/$b" ]] || {
+  [[ -f "$dest/recovery/root/sbin/$b" ]] || {
     echo "warning: $b not built yet; run tools/host/linux/build-recovery-tools.sh" >&2
   }
 done
-echo "installed b2l-ios into $dest/recovery/root/system/bin"
+echo "installed b2l-ios into $dest/recovery/root/sbin"
 
 if [[ -n "$kernel" ]]; then
   [[ -f "$kernel" ]] || { echo "missing kernel image: $kernel" >&2; exit 1; }
@@ -80,7 +80,7 @@ next in the OrangeFox fox_12.1 tree:
   1. put this checkout at device/samsung/beyond0lte
   2. clone MFH1608/android_device_samsung_exynos9820-common-ios -b fox_12.1 \\
        to device/samsung/exynos9820-common
-  3. copy recovery/root/system/bin/{fsck.hfsplus,mkfs.hfsplus} into the checkout if not present
+  3. make sure recovery/root/sbin/{b2l-ios,fsck.hfsplus,mkfs.hfsplus} are present
   4. export FOX_BUILD_DEVICE=beyond0lte; source build/envsetup.sh; lunch twrp_beyond0lte-eng
   5. mka adbd recoveryimage
 EOF

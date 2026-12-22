@@ -8,7 +8,7 @@
 # in the recovery ramdisk.
 #
 #   build-recovery-tools.sh [OUTDIR]
-#     OUTDIR defaults to out/recovery/root/system/bin
+#     OUTDIR defaults to out/recovery/root/sbin
 #   ZIG=/path/to/zig tools/host/linux/build-recovery-tools.sh
 #   ZIG_VENV=/path/to/venv tools/host/linux/build-recovery-tools.sh
 #
@@ -16,7 +16,7 @@
 # (the script installs the `ziglang` wheel into ~/.cache/b2l-recovery/zigvenv).
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-out=${1:-$repo/out/recovery/root/system/bin}
+out=${1:-$repo/out/recovery/root/sbin}
 work=${WORK:-$repo/out/host/recovery-tools}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/b2l-recovery
 ver=540.1.linux3
@@ -245,4 +245,4 @@ for b in mkfs.hfsplus fsck.hfsplus; do
   esac
   echo "ok $out/$b: $(stat -c %s "$out/$b") bytes, $info"
 done
-echo "done. Copy $out into the device tree's recovery/root/system/bin (recovery/install-to-devicetree.sh)."
+echo "done. Copy $out into the device tree's recovery/root/sbin (recovery/install-to-devicetree.sh)."
