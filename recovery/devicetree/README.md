@@ -13,10 +13,17 @@ Only the prebuilt kernel changes: `prebuilt/Image` must be the image built by
 ## Automatically picked up
 
 `recovery/root/` in `device/samsung/beyond0lte` is copied into the recovery
-ramdisk by AOSP's `core/Makefile` (`recovery_root_private`), so no
-`device.mk`/`PRODUCT_COPY_FILES` change is needed. `TARGET_RECOVERY_DEVICE_DIRS`
-already contains the common path, so a `recovery/root` in the common tree would
-work too.
+ramdisk by AOSP's `core/Makefile` only if that path is listed in
+`TARGET_RECOVERY_DEVICE_DIRS`. The common `BoardConfigCommon.mk` lists only
+`$(COMMON_PATH)`, so `device/samsung/beyond0lte/BoardConfig.mk` must contain:
+
+```make
+TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
+```
+
+Without it the build silently ignores `recovery/root/sbin/{b2l-ios,mkfs.hfsplus,fsck.hfsplus}`.
+`recovery/install-to-devicetree.sh` adds the line if it is missing. A
+`recovery/root` in the common tree is copied as well.
 
 ## Optional
 

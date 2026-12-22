@@ -39,6 +39,14 @@ grep -q 'beyond0lte' "$dest/AndroidProducts.mk" || {
   exit 1
 }
 
+# recovery/root is only merged into the ramdisk for directories listed in
+# TARGET_RECOVERY_DEVICE_DIRS. The common BoardConfig adds only COMMON_PATH,
+# so the device path must be listed here too.
+if ! grep -Eq '^[[:space:]]*TARGET_RECOVERY_DEVICE_DIRS[[:space:]]*\\?\+?=.*(DEVICE_PATH|\$\(DEVICE_PATH\))' "$dest/BoardConfig.mk"; then
+  printf '\n# Include this device recovery/root (b2l-ios and the static HFS+ tools).\nTARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)\n' >> "$dest/BoardConfig.mk"
+  echo "added TARGET_RECOVERY_DEVICE_DIRS += \$(DEVICE_PATH) to $dest/BoardConfig.mk"
+fi
+
 mkdir -p "$dest/recovery/root/sbin"
 install -m755 "$repo/recovery/root/sbin/b2l-ios" "$dest/recovery/root/sbin/b2l-ios"
 for b in mkfs.hfsplus fsck.hfsplus; do
