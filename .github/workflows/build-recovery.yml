@@ -54,7 +54,7 @@ jobs:
           sudo apt-get update
           git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts /tmp/OrangeFox-scripts
           sudo bash /tmp/OrangeFox-scripts/setup/android_build_env.sh
-          command -v clang >/dev/null || sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm
 
       - name: Sync OrangeFox fox_12.1
         run: |
