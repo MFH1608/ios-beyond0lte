@@ -1,6 +1,6 @@
 # Display brightness: status
 
-**Works on the B1L baseline (owner-checked on B1L-0373); S10e (`beyond0lte`) support is ported but not yet boot-verified on this fork.**
+**Works on the B1L baseline (owner-checked on B1L-0373); S10e (`beyond0lte`) support is ported but not yet working on the phone.** On boot-4 the S10e panel thread reads power mode `0x9e`, but ID and AOR multi-byte reads return only one byte `00`; it therefore logs `slider not linked` and keeps the bootloader brightness. See [build 0115](../journal/build-0115.md).
 
 ## How it works
 1. **iOS side.** `AppleARMBacklight`, attached under `AppleCLCD` (`B2LFramebuffer.cpp`), carries `backlight-control` and publishes three things CoreBrightness and BrightnessControl read:
@@ -29,6 +29,11 @@ Panel facts are from LineageOS `android_kernel_samsung_exynos9820` (dpu20/cal_98
 - AOR left by S-Boot: `0x0440`.
 - DSIM CONFIG `0x04887cff` (command mode, DSC on).
 - On the 9820, `LINK_STATUS3` reads 0 even with the panel lit; the PLL lock is in the PHY. That false check stopped B1L-0371.
+
+## Measured on S10e (boot-4)
+- DSIM CONFIG `04807cff` (command mode, DSC off as expected for s6e3fa7), FIFOs empty.
+- Power mode read: 1 byte `0x9e`; ID `0x04` (asked 3): 1 byte `00 00 00`;
+  AOR `0xB1` (asked 2): 1 byte `00 00`; `slider not linked` for now.
 
 ## Not done
 - **Absolute luminance.** The bootloader's gamma is kept, so the nits iOS asks for are not calibrated. The S10e AOR table is derived from Samsung's normal range; on-device brightness tuning may adjust the endpoints.

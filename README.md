@@ -5,7 +5,7 @@
 Apple's open-source XNU kernel running on a Galaxy S10e and booting the **unmodified iOS 26 userland** (launchd, system daemons, backboardd, SpringBoard) from the phone's own storage.
 
 > [!NOTE]
-> **Fork status — device-repo scaffold.** This repository is a port in preparation, derived from `malthiscode/ios-b1lte` (which targets the S10 `beyond1lte` and supports S10+ `beyond2lte`). The board table, UEFI platform package (`beyond0ltePkg`), kernel panel/identity selection, live DTB/memory-profile tooling, flash guards and docs now default to the S10e. **No image built from this fork has been booted on an SM-G970F yet**; the feature status below is the inherited S10/S10+ bring-up state and remains unverified on the S10e. See [docs/device-facts.md](docs/device-facts.md) for the measured S10e facts and remaining unknowns.
+> **Fork status — S10e port.** This repository is a port of `malthiscode/ios-b1lte` (S10 `beyond1lte`, S10+ `beyond2lte`) to the Galaxy S10e (`beyond0lte`, SM-G970F). The board table, UEFI package (`beyond0ltePkg`), kernel panel/identity selection, live DTB/memory-profile tooling, flash guards and docs default to the S10e. **An S10e now boots iOS 26.6.2 (23G90) to the lock/home screen** with touch, USB CDC-ACM, recovery, Wi-Fi and Bluetooth verified on the SM-G970F. Display brightness and some audio paths are still open; the feature table below otherwise describes the inherited S10/S10+ bring-up unless marked. See [docs/device-facts.md](docs/device-facts.md) and [build 0115](docs/journal/build-0115.md).
 
 ### Galaxy S10e hardware target
 

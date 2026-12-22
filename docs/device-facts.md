@@ -105,16 +105,36 @@ reservation at `0xCA000000` and the S10e framebuffer geometry (1080 × 2280). Th
 kernel shares CPU/GIC/UFS/WiFi/USB/memory code and selects the board identity and
 panel profile at build time (`platform/s10/kernel/b2l_board_config.h`).
 
-## Unknowns / not yet device-verified on SM-G970F
+## Verified on SM-G970F
 
-- No XNU/UEFI image built from this scaffold has been booted on the S10e yet
-  (this tree is a build-host scaffold; no macOS/Xcode/KDK here).
-- Panel brightness AOR table for s6e3fa7 is derived from the documented range and
-  log mapping; on-device tuning may adjust nits endpoints.
+- Boots iOS 26.6.2 (23G90) from the phone's own storage to the lock/home screen
+  with BOOT-17, the S10e SYSTEM image and the repaired 32 GiB HFSX USERDATA.
+- Recovery works with root ADB, device-mapper HFS+/HFSX read-only/write access,
+  `fsck.hfsplus`, and guarded read-only log pulling.
+- Touch (`B2LInput`, Y761 controller), USB CDC-ACM serial, battery/charging,
+  haptics and GPU DVFS report activity in the boot logs.
+- Wi-Fi works after restoring the four stock vendor files under `/b2l-wifi`:
+  BCM4375 rev 5 with `bcmdhd_sta.bin_b1`, `nvram.txt_CS01_semco_b1`,
+  `bcmdhd_clm.blob` and `bcm4375B1_semco.hcd`. Boot-4 shows firmware load,
+  CLM status 0, country FR, scans, and a successful WPA2-PSK join (`frames pass`);
+  owner confirmed Wi-Fi works ([build 0115](journal/build-0115.md)).
+- Bluetooth works: `bt.hcd` (176,645 bytes, 1,261 records) loads, patched
+  firmware reports revision `0xad`, H4 transport is published and iOS exchanges
+  HCI setup commands; owner confirmed Bluetooth works.
+
+## Unknowns / remaining S10e work
+
+- Display brightness is not linked yet: boot-4 power-mode read returns `0x9e`,
+  but the S6E3FA7 ID and AOR reads return only one byte `00`, so the panel thread
+  leaves the bootloader brightness alone. `docs/brightness/status.md` tracks this.
+- The panel AOR table for s6e3fa7 is derived from the documented range and log
+  mapping; on-device tuning may adjust nits endpoints once the slider is linked.
 - Touch firmware `y761_beyond0_phole.bin` is referenced by the live DT but is not
-  loaded by the kernel or the UEFI touch DXE in this scaffold; the kernel's
-  `B2LInput` writes Samsung's GLOVE touch function (`0x69`) by default on the
-  S10e (`b2l_touch_glove=0` writes `0x61`), while the UEFI DXE keeps `0x61`.
+  loaded by the kernel or the UEFI touch DXE; the kernel's `B2LInput` writes
+  Samsung's GLOVE touch function (`0x69`) by default on the S10e
+  (`b2l_touch_glove=0` writes `0x61`), while the UEFI DXE keeps `0x61`.
+- Audio: the HAL initializes and the bottom speaker path has activity; earpiece,
+  microphone, stereo and amp protection remain unverified.
 - The live DTB is not committed: install it locally with
   `scripts/install-live-dtb.py` before building the firmware.
 - Raw by-name access to every read-only partition was not re-probed in the live
