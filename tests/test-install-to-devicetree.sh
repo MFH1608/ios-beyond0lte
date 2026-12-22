@@ -17,7 +17,7 @@ printf 'new-kernel\n' > "$tmp/Image"
 "$root/recovery/install-to-devicetree.sh" "$dt" --kernel "$tmp/Image" --dependencies >/dev/null
 
 grep -c '^TARGET_RECOVERY_DEVICE_DIRS += \$(DEVICE_PATH)$' "$dt/BoardConfig.mk" | grep -qx 1
-grep -c 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus' "$dt/BoardConfig.mk" | grep -qx 1
+grep -c 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm' "$dt/BoardConfig.mk" | grep -qx 1
 grep -q 'BOARD_RECOVERY_IMAGE_PREPARE +=' "$dt/BoardConfig.mk"
 [[ -x "$dt/recovery/root/sbin/b2l-ios" ]]
 cmp -s "$root/recovery/root/sbin/b2l-ios" "$dt/recovery/root/sbin/b2l-ios"
@@ -26,14 +26,14 @@ grep -q 'MFH1608/android_device_samsung_exynos9820-common-ios' "$dt/twrp.depende
 
 # Execute the generated BOARD_RECOVERY_IMAGE_PREPARE hook like AOSP does.
 mkdir -p "$tmp/root/sbin"
-for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do
+for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm; do
   : > "$tmp/root/sbin/$f"
   chmod 0644 "$tmp/root/sbin/$f"
 done
 printf 'TARGET_RECOVERY_ROOT_OUT := %s\ninclude %s\nall:\n\t$(BOARD_RECOVERY_IMAGE_PREPARE)\n' \
   "$tmp/root" "$dt/BoardConfig.mk" > "$tmp/Makefile"
 make -s -C "$tmp" all
-for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do
+for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm; do
   [[ $(stat -c %a "$tmp/root/sbin/$f") == 755 ]]
 done
 echo 'install-to-devicetree OK'

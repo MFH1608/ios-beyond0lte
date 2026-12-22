@@ -15,11 +15,12 @@ mount and write the partitions that the XNU/UEFI loader boots from.
 | `kernel/hfsplus.fragment` | `CONFIG_HFSPLUS_FS=y` (+ NLS UTF-8) merged into `exynos9820-beyond0lte_defconfig` |
 | `kernel/build-image.sh` | Reproducible LineageOS kernel build at pinned commit `a412cfaf86b9`, verifies HFS+ is built-in |
 | `root/sbin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
+| `dm/b2l-dm.c` | Static device-mapper helper mapping the exact HFS+/HFSX volume size for fsck/mount |
 | `install-to-devicetree.sh` | Copies `recovery/root` (+ optional kernel) into a device tree checkout |
 | `repack-image.sh` | Repacks an existing TWRP/OrangeFox `recovery.img` with the new kernel and tools (no AOSP build) |
-| `devicetree/` | Notes for the two OrangeFox forks (no `BoardConfig` change is needed) |
+| `devicetree/` | Notes for the two OrangeFox forks (`BoardConfig` needs the device-dir and chmod hook) |
 
-The static `mkfs.hfsplus`/`fsck.hfsplus` binaries are built by
+The static `mkfs.hfsplus`/`fsck.hfsplus`/`b2l-dm` binaries are built by
 `tools/host/linux/build-recovery-tools.sh` and are intentionally not committed.
 
 ## Quick start
@@ -67,6 +68,11 @@ be resumed. No command can repartition the phone or touch GPT/EFS.
 
 `fsck ... repair` needs `B2L_CONFIRM_REPAIR=yes`; `mount ... rw` needs
 `B2L_CONFIRM_RW=yes` and a passing read-only fsck.
+
+`fsck`/`mount` run on a device-mapper linear device covering exactly the
+HFS+/HFSX volume (`blockSize * totalBlocks`), because SYSTEM has a 16 MiB log
+tail after its volume and USERDATA is larger than its 32 GiB root. The mapping
+is removed on `umount`; the raw partitions and GPT are untouched.
 
 ## Why no `recovery.fstab` entry
 

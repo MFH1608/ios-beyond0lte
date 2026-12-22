@@ -23,6 +23,7 @@
 PROG=b2l-ios
 FSCK=/sbin/fsck.hfsplus
 MKFS=/sbin/mkfs.hfsplus
+DM=/sbin/b2l-dm
 MNT_ROOT=/mnt/b2l-ios
 
 BOOT_BLK=/dev/block/sda14
@@ -170,11 +171,48 @@ cmd_status() {
       continue
     fi
     st_fs=$(fs_type "$st_dev")
-    if is_mounted "$st_dev"; then st_mnt=mounted; else st_mnt=unmounted; fi
+    if is_mounted "$st_dev" || grep -q " $MNT_ROOT/$st_name " /proc/mounts 2>/dev/null; then
+      st_mnt=mounted
+    else
+      st_mnt=unmounted
+    fi
     echo "$st_name:     $st_dev $(blockdev --getsize64 "$st_dev") bytes, $st_fs, $st_mnt"
   done
   if [ -x "$FSCK" ]; then echo "fsck.hfsplus: $FSCK"; else echo "fsck.hfsplus: missing"; fi
   if [ -x "$MKFS" ]; then echo "mkfs.hfsplus: $MKFS"; else echo "mkfs.hfsplus: missing"; fi
+  if [ -x "$DM" ]; then echo "b2l-dm: $DM"; else echo "b2l-dm: missing"; fi
+}
+
+# Create a device-mapper linear mapping of the exact HFS+/HFSX volume on
+# partition NAME. The B2L SYSTEM partition has a 16 MiB log region after the
+# volume, and USERDATA is larger than the 32 GiB root; fsck_hfs and the Linux
+# hfsplus driver look for the alternate header at the end of the block device,
+# so they need a device limited to blockSize * totalBlocks. Sets cd_dmname and
+# cd_node on success.
+create_dm() {
+  cd_name=$1
+  cd_dev=$2
+  cd_mode=$3
+  cd_dmname="b2l-$cd_name"
+  cd_node="/tmp/b2l-dm-$cd_name"
+  require_tool "$DM" || return 1
+  "$DM" remove "$cd_dmname" "$cd_node" >/dev/null 2>&1 || true
+  rm -f "$cd_node" 2>/dev/null || true
+  "$DM" create-hfs "$cd_dmname" "$cd_dev" "$cd_node" "$cd_mode" >/dev/null || {
+    die "cannot create $cd_mode device-mapper mapping for $cd_name"
+    return 1
+  }
+  return 0
+}
+
+remove_dm() {
+  rd_name=$1
+  rd_dmname=$2
+  rd_node=$3
+  if [ -x "$DM" ]; then
+    "$DM" remove "$rd_dmname" "$rd_node" >/dev/null 2>&1 || true
+  fi
+  rm -f "$rd_node" 2>/dev/null || true
 }
 
 cmd_fsck() {
@@ -184,21 +222,35 @@ cmd_fsck() {
   case "$cf_mode" in check|repair) ;; *) die "unknown fsck mode '$cf_mode'"; return 1 ;; esac
   check_model || return 1
   require_tool "$FSCK" || return 1
+  require_tool "$DM" || return 1
   cf_dev=$(resolve_part "$cf_name") || return 1
   cf_fs=$(fs_type "$cf_dev")
   is_hfs "$cf_fs" || { die "$cf_name is $cf_fs, not HFS+/HFSX"; return 1; }
-  is_mounted "$cf_dev" && { die "$cf_name is mounted; unmount it first"; return 1; }
+  if is_mounted "$cf_dev" || grep -q " $MNT_ROOT/$cf_name " /proc/mounts 2>/dev/null; then
+    die "$cf_name is mounted; unmount it first"
+    return 1
+  fi
   if [ "$cf_mode" = repair ]; then
     [ "${B2L_CONFIRM_REPAIR:-}" = yes ] || {
       die "repair writes to $cf_name; set B2L_CONFIRM_REPAIR=yes to proceed"
       return 1
     }
+    create_dm "$cf_name" "$cf_dev" rw || return 1
+    cf_dmname=$cd_dmname
+    cf_node=$cd_node
     echo "repairing $cf_name ($cf_dev, $cf_fs)..."
-    "$FSCK" -f -y "$cf_dev"
+    "$FSCK" -f -y "$cf_node"
+    cf_rc=$?
   else
+    create_dm "$cf_name" "$cf_dev" ro || return 1
+    cf_dmname=$cd_dmname
+    cf_node=$cd_node
     echo "checking $cf_name ($cf_dev, $cf_fs), read-only..."
-    "$FSCK" -f -n "$cf_dev"
+    "$FSCK" -f -n "$cf_node"
+    cf_rc=$?
   fi
+  remove_dm "$cf_name" "$cf_dmname" "$cf_node"
+  return "$cf_rc"
 }
 
 cmd_mount() {
@@ -208,12 +260,13 @@ cmd_mount() {
   case "$cm_mode" in ro|rw) ;; *) die "mount mode must be ro or rw"; return 1 ;; esac
   check_model || return 1
   ensure_hfsplus || return 1
+  require_tool "$DM" || return 1
   cm_dev=$(resolve_part "$cm_name") || return 1
   cm_fs=$(fs_type "$cm_dev")
   is_hfs "$cm_fs" || { die "$cm_name is $cm_fs, not HFS+/HFSX"; return 1; }
   cm_mnt=$MNT_ROOT/$cm_name
   mkdir -p "$cm_mnt" || return 1
-  if is_mounted "$cm_dev"; then
+  if is_mounted "$cm_dev" || grep -q " $cm_mnt " /proc/mounts 2>/dev/null; then
     die "$cm_name is already mounted (see /proc/mounts)"
     return 1
   fi
@@ -222,31 +275,50 @@ cmd_mount() {
       die "rw mount can corrupt a journaled HFS+ volume; set B2L_CONFIRM_RW=yes"
       return 1
     }
+    create_dm "$cm_name" "$cm_dev" rw || return 1
+    cm_dmname=$cd_dmname
+    cm_node=$cd_node
     if [ -x "$FSCK" ]; then
       echo "pre-mount read-only check of $cm_name..."
-      "$FSCK" -f -n "$cm_dev" || {
+      if ! "$FSCK" -f -n "$cm_node"; then
+        remove_dm "$cm_name" "$cm_dmname" "$cm_node"
         die "fsck reports errors; run 'b2l-ios fsck $cm_name repair' before rw mount"
         return 1
-      }
+      fi
     fi
     echo "WARNING: the Linux hfsplus driver does not replay the HFS+ journal."
     echo "         Use rw only after a clean unmount; the B2L firmware owns the volume."
-    mount -t hfsplus -o rw,nosuid,nodev,noatime "$cm_dev" "$cm_mnt"
+    if ! mount -t hfsplus -o rw "$cm_node" "$cm_mnt"; then
+      remove_dm "$cm_name" "$cm_dmname" "$cm_node"
+      die "mount $cm_name failed"
+      return 1
+    fi
   else
-    mount -t hfsplus -o ro,nosuid,nodev,noatime "$cm_dev" "$cm_mnt"
+    create_dm "$cm_name" "$cm_dev" ro || return 1
+    cm_dmname=$cd_dmname
+    cm_node=$cd_node
+    if ! mount -t hfsplus -o ro "$cm_node" "$cm_mnt"; then
+      remove_dm "$cm_name" "$cm_dmname" "$cm_node"
+      die "mount $cm_name failed"
+      return 1
+    fi
   fi
+  echo "mounted $cm_name ($cm_mode) at $cm_mnt"
 }
 
 cmd_umount() {
   cu_name=$1
   case "$cu_name" in system|userdata) ;; *) die "umount only accepts system or userdata"; return 1 ;; esac
   cu_mnt=$MNT_ROOT/$cu_name
+  cu_dmname="b2l-$cu_name"
+  cu_node="/tmp/b2l-dm-$cu_name"
   if mountpoint -q "$cu_mnt" 2>/dev/null || grep -q " $cu_mnt " /proc/mounts 2>/dev/null; then
     umount "$cu_mnt" || { die "umount $cu_mnt failed"; return 1; }
     echo "unmounted $cu_mnt"
   else
     echo "$cu_mnt is not mounted"
   fi
+  remove_dm "$cu_name" "$cu_dmname" "$cu_node"
 }
 
 # Write IMAGE to DEVICE and verify the written bytes.
@@ -277,8 +349,7 @@ cmd_write() {
   # already matches is skipped, so an interrupted flash can be rerun.
   cw_bs=4194304
   cw_per=64
-  cw_chunk=$((cw_bs * cw_per))
-  cw_blocks=$((cw_size / cw_bs))
+  cw_blocks=$(awk -v s="$cw_size" -v b="$cw_bs" 'BEGIN { printf "%.0f", s / b }')
   cw_count=$(( (cw_blocks + cw_per - 1) / cw_per ))
   cw_i=0
   while [ "$cw_i" -lt "$cw_count" ]; do
@@ -324,7 +395,9 @@ cmd_flash() {
   cfl_size=$(stat -c %s "$cfl_img" 2>/dev/null | tr -d '\r')
   [ -n "$cfl_size" ] || { die "cannot stat $cfl_img"; return 1; }
   cfl_part=$(blockdev --getsize64 "$cfl_dev" 2>/dev/null | tr -d '\r')
-  [ "$cfl_size" -le "$cfl_part" ] || {
+  [ -n "$cfl_part" ] || { die "cannot read $cfl_name size"; return 1; }
+  command -v awk >/dev/null 2>&1 || { die "missing awk"; return 1; }
+  awk -v s="$cfl_size" -v p="$cfl_part" 'BEGIN { exit (s <= p) ? 0 : 1 }' || {
     die "image ($cfl_size) is larger than $cfl_name ($cfl_part)"
     return 1
   }
@@ -343,7 +416,7 @@ cmd_flash() {
       die "$cfl_img has no HFS+/HFSX volume header at offset 1024; refusing to overwrite $cfl_name"
       return 1
     fi
-    if [ $((cfl_size % 4194304)) -ne 0 ]; then
+    if ! awk -v s="$cfl_size" 'BEGIN { exit (s % 4194304 == 0) ? 0 : 1 }'; then
       die "$cfl_img is not 4 MiB aligned"
       return 1
     fi

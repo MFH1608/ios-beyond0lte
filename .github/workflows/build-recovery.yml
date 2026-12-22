@@ -94,7 +94,7 @@ jobs:
           path: |
             out/recovery/root/sbin
             ~/.cache/b2l-recovery/zigvenv
-          key: b2l-recovery-tools-v1-${{ hashFiles('tools/host/linux/build-recovery-tools.sh') }}
+          key: b2l-recovery-tools-v2-${{ hashFiles('tools/host/linux/build-recovery-tools.sh', 'recovery/dm/b2l-dm.c') }}
 
       - name: Build HFS+ tools
         if: inputs.include_hfs_tools && steps.cache-hfs-tools.outputs.cache-hit != 'true'

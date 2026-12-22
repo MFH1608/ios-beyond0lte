@@ -17,6 +17,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out=${1:-$repo/out/recovery/root/sbin}
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 work=${WORK:-$repo/out/host/recovery-tools}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/b2l-recovery
 ver=540.1.linux3
@@ -236,8 +237,16 @@ make -f Makefile -j"$(nproc)" CC="${zig_cmd[*]} cc -target aarch64-linux-musl" \
 install -m755 newfs_hfs.tproj/newfs_hfs "$out/mkfs.hfsplus"
 install -m755 fsck_hfs.tproj/fsck_hfs "$out/fsck.hfsplus"
 
-# 5. Verify both are static aarch64 ELF binaries.
-for b in mkfs.hfsplus fsck.hfsplus; do
+# 5. Build the tiny static device-mapper helper used by b2l-ios to map the
+# exact HFS+ volume (SYSTEM has a 16 MiB log tail; USERDATA is larger than the
+# 32 GiB root) before fsck/mount.
+mkdir -p "$out"
+"${zig_cmd[@]}" cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra \
+  "$repo/recovery/dm/b2l-dm.c" -o "$out/b2l-dm"
+chmod 0755 "$out/b2l-dm"
+
+# 6. Verify all are static aarch64 ELF binaries.
+for b in mkfs.hfsplus fsck.hfsplus b2l-dm; do
   info=$(file -b "$out/$b")
   case "$info" in
     *"ELF 64-bit"*"ARM aarch64"*"statically linked"*) ;;

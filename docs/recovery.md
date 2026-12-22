@@ -34,8 +34,9 @@ OrangeFox partition layout and UI already work.
 | --- | --- |
 | `recovery/kernel/hfsplus.fragment` | `CONFIG_HFSPLUS_FS=y`, `CONFIG_HFSPLUS_FS_POSIX_ACL=y`, `CONFIG_NLS_UTF8=y` |
 | `recovery/kernel/build-image.sh` | Downloads/uses the pinned kernel, merges the fragment, builds `Image`, verifies HFS+ is built-in |
-| `tools/host/linux/build-recovery-tools.sh` | Cross-builds static aarch64 `mkfs.hfsplus`/`fsck.hfsplus` from hfsprogs with Zig's musl |
+| `tools/host/linux/build-recovery-tools.sh` | Cross-builds static aarch64 `mkfs.hfsplus`/`fsck.hfsplus` from hfsprogs and `b2l-dm` with Zig's musl |
 | `recovery/root/sbin/b2l-ios` | `status`, `fsck`, `mount`, `umount`, guarded `flash` |
+| `recovery/dm/b2l-dm.c` | Static device-mapper helper mapping the exact HFS+/HFSX volume size for fsck/mount |
 | `recovery/install-to-devicetree.sh` | Copies the ramdisk files, optional kernel and dependency update into a device tree |
 | `recovery/repack-image.sh` | Replaces the kernel and adds the tools to an existing TWRP/OrangeFox `recovery.img` without an AOSP build |
 | `recovery/devicetree/README.md` | What does and does not need changing in the OrangeFox forks |
@@ -49,10 +50,10 @@ TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
 ```
 
 The common `BoardConfigCommon.mk` lists only `$(COMMON_PATH)`, so without this
-line the build silently drops `recovery/root/sbin/{b2l-ios,mkfs.hfsplus,fsck.hfsplus}`
+line the build silently drops `recovery/root/sbin/{b2l-ios,b2l-dm,mkfs.hfsplus,fsck.hfsplus}`
 from the ramdisk. The copy also clears their executable bits, so
 `BoardConfig.mk` additionally runs a `BOARD_RECOVERY_IMAGE_PREPARE` loop that
-`chmod 0755`s the three files before `mkbootfs`. The beyond0lte fork has both
+`chmod 0755`s the four files before `mkbootfs`. The beyond0lte fork has both
 blocks, and `recovery/install-to-devicetree.sh` adds them to older checkouts.
 
 ## GitHub Actions build
@@ -64,7 +65,7 @@ as `R0Xofficial/Recovery-Builders`. It is manual (`workflow_dispatch`):
 | Input | Meaning |
 | --- | --- |
 | `kernel` | `corsicanu-4.14.113-hfs`, `lineage-4.14.356-hfs`, or the device tree's `prebuilt/Image` |
-| `include_hfs_tools` | cross-build and install `mkfs.hfsplus`/`fsck.hfsplus` plus `b2l-ios` |
+| `include_hfs_tools` | cross-build and install `mkfs.hfsplus`/`fsck.hfsplus`/`b2l-dm` plus `b2l-ios` |
 | `device_tree_branch` | branch of `MFH1608/android_device_samsung_beyond0lte-ios`, normally `fox_12.1` |
 
 The default kernel is `corsicanu/android_kernel_samsung_universal9820` at
@@ -91,8 +92,8 @@ sha256sum recovery-dl/recovery.img
 ```
 
 The workflow caches the built corsicanu/Lineage kernels (keyed on the HFS+
-fragment and `build-image.sh`) and the static HFS+ tools (keyed on
-`build-recovery-tools.sh`). When those inputs are unchanged, a full run skips
+fragment and `build-image.sh`) and the static HFS+ tools/`b2l-dm` (keyed on
+`build-recovery-tools.sh` and `recovery/dm/b2l-dm.c`). When those inputs are unchanged, a full run skips
 the kernel/tools downloads and compilation and goes straight to the OrangeFox
 build. The OrangeFox sync/tree itself is still rebuilt on the runner, which is
 the dominant cost (~30-40 minutes); do not use a full run to iterate on
@@ -101,7 +102,7 @@ the dominant cost (~30-40 minutes); do not use a full run to iterate on
 ### Fast local iteration (no AOSP build)
 
 Once a working OrangeFox image exists (for example an Actions artifact), changes
-to `b2l-ios`, `mkfs.hfsplus`/`fsck.hfsplus` or the kernel can be tested by
+to `b2l-ios`, `b2l-dm`, `mkfs.hfsplus`/`fsck.hfsplus` or the kernel can be tested by
 repacking that image locally in seconds:
 
 ```sh
@@ -112,7 +113,7 @@ tools/host/verify-recovery-image.sh out/recovery-ci-9/recovery-fixed.img
 ```
 
 `repack-image.sh` keeps the base header, dtbo and ramdisk entries, replaces the
-three `/sbin` tools with mode `0755`, replaces the kernel and recompresses the
+four `/sbin` files with mode `0755`, replaces the kernel and recompresses the
 ramdisk. A full OrangeFox Actions run is only needed when the device/common
 BoardConfig, recovery root layout or AOSP-side recovery changes.
 
@@ -127,7 +128,7 @@ tools/host/verify-recovery-image.sh recovery.img \
 ```
 
 It checks the size against 67,633,152 bytes, unpacks the kernel/ramdisk, requires
-the static aarch64 HFS+ tools and `b2l-ios`, checks the kernel's HFS+ driver,
+the static aarch64 HFS+ tools, `b2l-dm` and `b2l-ios`, checks the kernel's HFS+ driver,
 and rejects HFS+/APFS entries in the main `recovery.fstab`. It never writes to
 the phone.
 
@@ -228,8 +229,8 @@ recovery/repack-image.sh /path/to/base-recovery.img
 
 `repack-image.sh` uses `unpack_bootimg`/`mkbootimg` from the host, keeps the
 base header (offsets, cmdline, `os_version`, `recovery_dtbo`) and ramdisk,
-replaces the kernel, adds `/sbin/b2l-ios`, `/sbin/mkfs.hfsplus` and
-`/sbin/fsck.hfsplus` (TWRP's recovery binaries live in `/sbin`), recompresses
+replaces the kernel, adds `/sbin/b2l-ios`, `/sbin/b2l-dm`, `/sbin/mkfs.hfsplus`
+and `/sbin/fsck.hfsplus` (TWRP's recovery binaries live in `/sbin`), recompresses
 the LZMA ramdisk and verifies the result by unpacking it again. It refuses an
 image larger than the recovery partition and pads the rest with zeros. The
 script does not flash anything.
@@ -255,11 +256,25 @@ mka adbd recoveryimage
 
 ```sh
 b2l-ios status          # model, sda14/sda25/sda31, HFS/ext4/f2fs, mounts
-b2l-ios fsck system     # fsck.hfsplus -f -n, read-only
+b2l-ios fsck system     # fsck.hfsplus -f -n on the exact HFS volume, read-only
 b2l-ios mount system    # read-only at /mnt/b2l-ios/system
 b2l-ios umount system
 b2l-ios flash system /external_sd/system.img
 ```
+
+### Why `b2l-dm` is needed
+
+SYSTEM is an HFS+ volume followed by a 16 MiB persistent log region, and the
+current USERDATA partition is larger than its 32 GiB HFSX root. Both `fsck_hfs`
+and the Linux `hfsplus` driver expect the alternate volume header at the end of
+the block device, so on the raw partition they report `invalid secondary volume
+header` / `Volume header needs minor repair`. `b2l-ios` therefore asks
+`b2l-dm` to create a device-mapper linear mapping of exactly
+`blockSize * totalBlocks` bytes (read-only for `fsck ... check`/`mount ... ro`,
+read-write only for confirmed repair/rw mount), runs `fsck.hfsplus`/`mount` on
+that mapping, and removes it on umount. No partition or GPT metadata is
+changed. Loop devices over the UFS block device fail with I/O errors on this
+kernel, hence device-mapper.
 
 Repair and read-write mounts are opt-in:
 
@@ -308,7 +323,8 @@ and `/tmp` is impractical.
 3. In recovery, before any write:
    - `b2l-ios status` must report `HFSX (case-sensitive)` for USERDATA and
      `HFS+` for SYSTEM once the iOS images are flashed;
-   - `b2l-ios fsck system` and `b2l-ios fsck userdata` must complete;
+   - `b2l-ios fsck system` and `b2l-ios fsck userdata` must complete on the
+     exact-volume device-mapper mapping (SYSTEM should be clean);
    - mount read-only and list the root;
    - try `b2l-ios flash boot` with a known boot image and verify the readback.
 4. Only then use `b2l-ios flash system`/`userdata` for a real image, or keep

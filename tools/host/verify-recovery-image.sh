@@ -5,7 +5,7 @@
 #   tools/host/verify-recovery-image.sh recovery.img [--expect-sha256 HEX]
 #
 # Checks the Android boot header/partition bound, unpacks the kernel and
-# ramdisk, requires the static aarch64 HFS+ tools and b2l-ios in /sbin, checks
+# ramdisk, requires b2l-ios, b2l-dm and the static aarch64 HFS+ tools in /sbin, checks
 # that the kernel contains the HFS+ driver, and rejects HFS+/APFS entries in
 # the main recovery.fstab.
 set -euo pipefail
@@ -78,13 +78,13 @@ PY
 
 mkdir -p "$tmp/root"
 (cd "$tmp/root" && cpio -idm --no-absolute-filenames --quiet < "$tmp/ramdisk.cpio")
-for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do
+for f in b2l-ios b2l-dm mkfs.hfsplus fsck.hfsplus; do
   p="$tmp/root/sbin/$f"
   [[ -f "$p" ]] || { echo "ERROR: missing /sbin/$f in ramdisk" >&2; exit 1; }
   [[ -x "$p" ]] || { echo "ERROR: /sbin/$f is not executable" >&2; exit 1; }
   echo "ramdisk: /sbin/$f $(stat -c %s "$p") bytes"
 done
-for f in mkfs.hfsplus fsck.hfsplus; do
+for f in b2l-dm mkfs.hfsplus fsck.hfsplus; do
   file "$tmp/root/sbin/$f" | grep -q 'ARM aarch64.*statically linked' || {
     echo "ERROR: /sbin/$f is not a static aarch64 binary" >&2
     exit 1

@@ -8,10 +8,10 @@
 # Defaults:
 #   --kernel  out/recovery/Image
 #   --out     out/recovery/recovery.img
-#   tools     out/recovery/root/sbin/{mkfs,fsck}.hfsplus
+#   tools     out/recovery/root/sbin/{b2l-dm,mkfs.hfsplus,fsck.hfsplus}
 #
 # The base image's header (offsets, cmdline, os_version, dtbo) and ramdisk are
-# preserved; only the kernel is replaced and b2l-ios/mkfs.hfsplus/fsck.hfsplus
+# preserved; only the kernel is replaced and b2l-ios/b2l-dm/mkfs.hfsplus/fsck.hfsplus
 # are added under /sbin. The result is padded to the recovery partition size
 # (67,633,152 bytes).
 set -euo pipefail
@@ -37,7 +37,7 @@ done
 
 b2l_ios=$repo/recovery/root/sbin/b2l-ios
 tools=${RECOVERY_TOOLS_DIR:-$repo/out/recovery/root/sbin}
-for f in "$kernel" "$b2l_ios" "$tools/mkfs.hfsplus" "$tools/fsck.hfsplus"; do
+for f in "$kernel" "$b2l_ios" "$tools/b2l-dm" "$tools/mkfs.hfsplus" "$tools/fsck.hfsplus"; do
   [[ -f "$f" ]] || { echo "missing $f" >&2; exit 1; }
 done
 for t in unpack_bootimg mkbootimg cpio lzma find sort sha256sum truncate; do
@@ -70,6 +70,7 @@ esac
 [[ -e "$work/root/sbin/sh" || -L "$work/root/sbin/sh" ]] || { echo "base ramdisk has no /sbin/sh" >&2; exit 1; }
 echo "== install B2L tools into /sbin"
 install -m755 "$b2l_ios" "$work/root/sbin/b2l-ios"
+install -m755 "$tools/b2l-dm" "$work/root/sbin/b2l-dm"
 install -m755 "$tools/mkfs.hfsplus" "$work/root/sbin/mkfs.hfsplus"
 install -m755 "$tools/fsck.hfsplus" "$work/root/sbin/fsck.hfsplus"
 
@@ -147,7 +148,7 @@ case "$comp" in
 esac
 mkdir -p "$work/verify/root"
 (cd "$work/verify/root" && cpio -idm --no-absolute-filenames --quiet < "$work/verify/ramdisk.cpio")
-for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do
+for f in b2l-ios b2l-dm mkfs.hfsplus fsck.hfsplus; do
   case "$f" in
     b2l-ios) src=$b2l_ios ;;
     *) src=$tools/$f ;;

@@ -7,7 +7,7 @@
 #   recovery/install-to-devicetree.sh DEVICE_TREE --kernel out/recovery/Image
 #   recovery/install-to-devicetree.sh DEVICE_TREE --dependencies
 #
-# Copies recovery/root (b2l-ios + the static HFS+ tools if built), optionally
+# Copies recovery/root (b2l-ios + static HFS+ tools and b2l-dm if built), optionally
 # replaces prebuilt/Image with the HFS+-enabled kernel, and optionally points
 # twrp.dependencies at the MFH1608 common fork. Nothing else is modified.
 set -euo pipefail
@@ -50,12 +50,15 @@ fi
 # AOSP's recovery/root copy does not preserve executable bits. Restore them in
 # the BOARD_RECOVERY_IMAGE_PREPARE hook, which runs after the copy and before
 # mkbootfs creates the ramdisk.
-if ! grep -q 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus' "$dest/BoardConfig.mk"; then
+if grep -q 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus;' "$dest/BoardConfig.mk"; then
+  sed -i 's/for f in b2l-ios mkfs.hfsplus fsck.hfsplus;/for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm;/' "$dest/BoardConfig.mk"
+  echo "updated BOARD_RECOVERY_IMAGE_PREPARE chmod list in $dest/BoardConfig.mk"
+elif ! grep -q 'for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm;' "$dest/BoardConfig.mk"; then
   cat >> "$dest/BoardConfig.mk" <<'EOF'
 
 # The recovery root copy drops executable bits; restore them before mkbootfs.
 BOARD_RECOVERY_IMAGE_PREPARE += \
-    for f in b2l-ios mkfs.hfsplus fsck.hfsplus; do \
+    for f in b2l-ios mkfs.hfsplus fsck.hfsplus b2l-dm; do \
         if [ -f $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f ]; then \
             chmod 0755 $(TARGET_RECOVERY_ROOT_OUT)/sbin/$$f; \
         fi; \
@@ -66,7 +69,7 @@ fi
 
 mkdir -p "$dest/recovery/root/sbin"
 install -m755 "$repo/recovery/root/sbin/b2l-ios" "$dest/recovery/root/sbin/b2l-ios"
-for b in mkfs.hfsplus fsck.hfsplus; do
+for b in mkfs.hfsplus fsck.hfsplus b2l-dm; do
   for src in "$repo/recovery/root/sbin/$b" "$repo/out/recovery/root/sbin/$b"; do
     if [[ -f "$src" ]]; then
       install -m755 "$src" "$dest/recovery/root/sbin/$b"
@@ -105,7 +108,7 @@ next in the OrangeFox fox_12.1 tree:
   1. put this checkout at device/samsung/beyond0lte
   2. clone MFH1608/android_device_samsung_exynos9820-common-ios -b fox_12.1 \\
        to device/samsung/exynos9820-common
-  3. make sure recovery/root/sbin/{b2l-ios,fsck.hfsplus,mkfs.hfsplus} are present
+  3. make sure recovery/root/sbin/{b2l-ios,b2l-dm,fsck.hfsplus,mkfs.hfsplus} are present
   4. export FOX_BUILD_DEVICE=beyond0lte; source build/envsetup.sh; lunch twrp_beyond0lte-eng
   5. mka adbd recoveryimage
 EOF
