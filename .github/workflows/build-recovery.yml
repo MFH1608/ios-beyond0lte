@@ -54,7 +54,7 @@ jobs:
           sudo apt-get update
           git clone --depth=1 https://gitlab.com/OrangeFox/misc/scripts /tmp/OrangeFox-scripts
           sudo bash /tmp/OrangeFox-scripts/setup/android_build_env.sh
-          sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
       - name: Sync OrangeFox fox_12.1
         run: |
@@ -92,6 +92,7 @@ jobs:
           KERNEL_REPO: corsicanu/android_kernel_samsung_universal9820
           KERNEL_COMMIT: 55f042627bb7030c93550faafa117674d32b21d1
           KERNEL_WORK_NAME: corsicanu
+          CROSS_COMPILE: aarch64-linux-gnu-
           OUT: ${{ github.workspace }}/out/corsicanu-kernel
           IMAGE_OUT: ${{ github.workspace }}/out/recovery/corsicanu-Image
         run: |
