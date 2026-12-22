@@ -62,7 +62,10 @@ enumeration works. It is rebuilt with the HFS+ fragment. The workflow installs
 the cross binutils, passes `CROSS_COMPILE=aarch64-linux-gnu-` and
 `PLATFORM_VERSION=12`, fixes the old kernel's `CLANG_FLAGS --prefix` so clang
 invokes `aarch64-linux-gnu-as`, and drops bcmdhd's `-Werror` so clang 18/23
-warnings do not abort the vendor tree. The `4.14.356` option is kept only for
+warnings do not abort the vendor tree. It also mirrors firmware `.bin`/`.fw`
+files into the `O=` tree before building, because kbuild only regenerates
+missing ones from `.ihex` and the generated `.gen.S` `.incbin` paths are
+relative to the object tree. The `4.14.356` option is kept only for
 comparison; that kernel previously broke USB enumeration in recovery.
 
 `recovery.img` and its SHA-256 are uploaded only inside

@@ -135,6 +135,20 @@ if [[ "${KERNEL_DROP_BCMDHD_WERROR:-0}" == 1 ]]; then
 fi
 
 mkdir -p "$out"
+# Some vendor trees ship firmware binaries (.bin/.fw) next to .ihex sources.
+# In an O= build kbuild generates only the missing ones from .ihex into the
+# object tree; a binary that already exists in the source tree is found via
+# VPATH and never copied, so the generated .gen.S .incbin path is missing at
+# assembler time. Mirror the shipped binaries into the object tree first.
+if [[ -d "$KERNEL_SRC/firmware" ]]; then
+  while IFS= read -r -d '' fw; do
+    rel=${fw#"$KERNEL_SRC"/firmware/}
+    if [[ ! -e "$out/firmware/$rel" ]]; then
+      mkdir -p "$out/firmware/$(dirname "$rel")"
+      cp -f "$fw" "$out/firmware/$rel"
+    fi
+  done < <(find "$KERNEL_SRC/firmware" -type f \( -name '*.bin' -o -name '*.fw' \) -print0)
+fi
 # Newer clang releases add warnings (e.g. clang 23's -Wunused-but-set-global
 # and the C99 removal of implicit int/strict prototypes in old vendor code)
 # that this 4.14 tree promotes to errors. Downgrade only the warnings the
