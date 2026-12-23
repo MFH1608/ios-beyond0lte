@@ -118,4 +118,45 @@ static inline uint32_t b2l_load_slowest(const uint32_t *rate, uint32_t count, ui
 	while (lv + 1 < count && rate[lv + 1] >= min_khz) lv++;
 	return lv;
 }
+
+/*
+ * GPU DVFS/OPP, ported from mainline drivers/gpu/drm/panfrost/panfrost_devfreq.c: devfreq_simple_ondemand
+ * (upthreshold 35 %, downdifferential 10 %, 16 ms poll), the ACPM G3D OPP table (156..702 MHz), and the MIF bus
+ * clock steps of panfrost_devfreq_update_mif() (<= 200 MHz: 845 MHz, <= 433 MHz: 1539 MHz, else 2093 MHz).
+ */
+#define B2L_GPU_MAX_KHZ 0xffffffffu
+
+static inline uint32_t b2l_gpu_mif_khz(uint32_t gpu_khz)
+{
+	if (gpu_khz <= 200000) return 845000;
+	if (gpu_khz <= 433000) return 1539000;
+	return 2093000;
+}
+
+/* devfreq_simple_ondemand_func(): desired kHz, or B2L_GPU_MAX_KHZ for the fastest allowed OPP. */
+static inline uint32_t b2l_gpu_ondemand_khz(uint64_t busy_ns, uint64_t total_ns, uint32_t cur_khz,
+    uint32_t up_pct, uint32_t down_pct)
+{
+	if (up_pct == 0 || up_pct > 100 || down_pct > up_pct) return B2L_GPU_MAX_KHZ;
+	if (total_ns == 0 || cur_khz == 0 || busy_ns * 100 > total_ns * up_pct) return B2L_GPU_MAX_KHZ;
+	if (busy_ns * 100 > total_ns * (up_pct - down_pct)) return cur_khz;
+	uint64_t b = busy_ns * cur_khz / total_ns;
+	b = b * 100 / (up_pct - down_pct / 2);
+	return b > 0xffffffffull ? B2L_GPU_MAX_KHZ : (uint32_t)b;
+}
+
+/* devfreq_recommended_opp() floor: rate[] is strictly descending (fvmap order); max_i is the fastest allowed
+ * level (thermal cap), min_i the slowest allowed level. */
+static inline uint32_t b2l_gpu_opp_index(const uint32_t *rate, uint32_t count, uint32_t max_i, uint32_t min_i,
+    uint32_t want_khz)
+{
+	if (count == 0) return 0;
+	if (max_i >= count) max_i = count - 1;
+	if (min_i >= count) min_i = count - 1;
+	if (max_i > min_i) max_i = min_i;
+	if (want_khz == B2L_GPU_MAX_KHZ || want_khz >= rate[max_i]) return max_i;
+	uint32_t i = max_i;
+	while (i < min_i && rate[i] > want_khz) i++;
+	return i;
+}
 #endif
