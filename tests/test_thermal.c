@@ -58,6 +58,22 @@ int main(void)
 	now = b2l_load_settle(now, 6, &n, 3); CHECK(now == 6 && n == 0, "up at once");
 	now = b2l_load_settle(now, 7, &n, 3); now = b2l_load_settle(now, 3, &n, 3);
 	CHECK(now == 3 && n == 0, "up resets the count");
+	/* GPU devfreq/OPP port: mainline panfrost_devfreq simple_ondemand (35/10), OPP 156..702 MHz, MIF steps */
+	static const uint32_t gr[9] = { 702000, 650000, 572000, 433000, 377000, 325000, 260000, 200000, 156000 };
+	CHECK(b2l_gpu_mif_khz(156000) == 845000 && b2l_gpu_mif_khz(200000) == 845000, "mif low");
+	CHECK(b2l_gpu_mif_khz(260000) == 1539000 && b2l_gpu_mif_khz(433000) == 1539000, "mif mid");
+	CHECK(b2l_gpu_mif_khz(572000) == 2093000 && b2l_gpu_mif_khz(702000) == 2093000, "mif high");
+	CHECK(b2l_gpu_ondemand_khz(0, 0, 702000, 35, 10) == B2L_GPU_MAX_KHZ, "ondemand zero total");
+	CHECK(b2l_gpu_ondemand_khz(36, 100, 572000, 35, 10) == B2L_GPU_MAX_KHZ, "ondemand busy -> max");
+	CHECK(b2l_gpu_ondemand_khz(25, 100, 572000, 35, 10) == 572000, "ondemand keep low");
+	CHECK(b2l_gpu_ondemand_khz(26, 100, 572000, 35, 10) == 572000, "ondemand keep high");
+	CHECK(b2l_gpu_ondemand_khz(10, 100, 572000, 35, 10) == 190666, "ondemand load scaled");
+	CHECK(b2l_gpu_opp_index(gr, 9, 0, 8, B2L_GPU_MAX_KHZ) == 0, "opp max");
+	CHECK(b2l_gpu_opp_index(gr, 9, 0, 8, 600000) == 2, "opp floor 572");
+	CHECK(b2l_gpu_opp_index(gr, 9, 0, 8, 650000) == 1, "opp floor 650");
+	CHECK(b2l_gpu_opp_index(gr, 9, 0, 8, 100000) == 8, "opp floor bottom");
+	CHECK(b2l_gpu_opp_index(gr, 9, 3, 8, B2L_GPU_MAX_KHZ) == 3, "opp thermal cap 433");
+	CHECK(b2l_gpu_opp_index(gr, 9, 6, 8, 500000) == 6, "opp cap wins over want");
 	printf("checks=%d fails=%d\n", checks, fails);
 	return fails != 0;
 }
