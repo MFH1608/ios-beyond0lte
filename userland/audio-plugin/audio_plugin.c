@@ -245,6 +245,11 @@ static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched 
 #define TRACE_STARTS            8
 static unsigned trace_starts, trace_zts, trace_will, trace_io, trace_begin;
 static UInt64 trace_t0;
+/* B2L (S10e): what the speaker output does between StartIO and StopIO, to the kernel's log */
+static unsigned out_cycles, out_slow_writes, out_late_calls, out_volume_said;
+static Boolean out_first_write, out_first_sound;
+static UInt64 out_t0, out_first_write_t, out_first_sound_t, out_first_sound_frames;
+static UInt64 out_last_call_t, out_gap_max, out_write_sum, out_write_max;
 static Float32 volume = 1.0f;           /* the speaker's volume control, 0 to 1 (Darwin sets it once it routes there) */
 
 static void
@@ -265,6 +270,12 @@ say(const char *format, ...)
 	if (sink >= 0) {
 		ioctl(sink, _IOW('r', 2, char[200]), line);
 	}
+}
+
+static double
+ms_since(UInt64 t0, UInt64 t1)
+{
+	return ticks_per_frame > 0 ? (double)(t1 - t0) / ticks_per_frame / HAKIOS_AUDIO_RATE * 1000.0 : 0.0;
 }
 
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */
@@ -800,8 +811,15 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		wanted = address->mSelector == kAudioLevelControlPropertyDecibelValue ? db_to_scalar(wanted) :
 		    wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
 		pthread_mutex_lock(&lock);
-		volume = wanted;
-		volume_to_kernel();
+		{
+			Float32 before = volume;
+			volume = wanted;
+			volume_to_kernel();
+			if (wanted != before && out_cycles > 0 && trace_starts <= TRACE_STARTS && out_volume_said++ < 32) {
+				say("hakios: trace: volume %.3f -> %.3f at %.1f ms, %u calls\n", before, wanted,
+				    ms_since(out_t0, mach_absolute_time()), out_cycles);
+			}
+		}
 		pthread_mutex_unlock(&lock);
 		if (host != NULL) {
 			host->PropertiesChanged(host, OBJECT_SPEAKER_VOLUME, 2, changed);
@@ -908,6 +926,11 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 			trace_starts++;
 			trace_zts = trace_will = trace_io = trace_begin = 0;
 			trace_t0 = d->anchor;
+			out_cycles = out_slow_writes = out_late_calls = 0;
+			out_first_write = out_first_sound = false;
+			out_t0 = d->anchor;
+			out_first_write_t = out_first_sound_t = out_first_sound_frames = 0;
+			out_last_call_t = out_gap_max = out_write_sum = out_write_max = 0;
 		}
 		d->periods = 0;
 		if (d->output != 0) {
@@ -941,6 +964,15 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unus
 				say("hakios: trace: stop_io after %.1f ms: zero-time-stamps=%u will-do=%u begin/end=%u do-io=%u\n",
 				    (Float64)(mach_absolute_time() - trace_t0) / ticks_per_frame / HAKIOS_AUDIO_RATE * 1000.0,
 				    trace_zts, trace_will, trace_begin, trace_io);
+				if (out_cycles > 0) {
+					say("hakios: trace: speaker io %u calls: gap max %.1f ms (%u>50), write avg %.2f max %.1f ms "
+					    "(%u>10); first write %.1f, sound %.1f ms at %llu frames\n", out_cycles,
+					    ms_since(0, out_gap_max), out_late_calls,
+					    out_cycles ? ms_since(0, out_write_sum) / out_cycles : 0.0, ms_since(0, out_write_max),
+					    out_slow_writes, ms_since(out_t0, out_first_write_t),
+					    out_first_sound ? ms_since(out_t0, out_first_sound_t) : -1.0,
+					    (unsigned long long)out_first_sound_frames);
+				}
 			}
 		}
 	}
@@ -1054,13 +1086,62 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 		actuator_write(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == d->output) {
 		/* the kernel takes it all or leaves it: this thread must not wait */
+		const UInt64 call_t = mach_absolute_time();
 		if (sink < 0) {
 			sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY);     /* the S7: mediaserverd can start before the kernel has it */
 		}
-		if (sink < 0 || write(sink, buffer, (size_t)frames * HAKIOS_AUDIO_FRAME) < 0) {
+		const UInt64 write_t0 = mach_absolute_time();
+		ssize_t sent = sink < 0 ? -1 : write(sink, buffer, (size_t)frames * HAKIOS_AUDIO_FRAME);
+		const UInt64 write_t1 = mach_absolute_time();
+		if (sent < 0) {
 			refused += frames;
 		}
 		written += frames;
+		if (d->object == OBJECT_SPEAKER) {
+			const int16_t *pcm = buffer;
+			int peak = 0;
+
+			for (UInt32 i = 0; i < frames * HAKIOS_AUDIO_CHANNELS; i++) {
+				int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
+				peak = v > peak ? v : peak;
+			}
+			if (out_last_call_t != 0) {
+				UInt64 gap = call_t - out_last_call_t;
+				if (gap > out_gap_max) {
+					out_gap_max = gap;
+				}
+				if (ms_since(out_last_call_t, call_t) > 50.0) {
+					out_late_calls++;
+				}
+			}
+			out_last_call_t = call_t;
+			UInt64 write_ns = write_t1 - write_t0;
+			out_write_sum += write_ns;
+			if (write_ns > out_write_max) {
+				out_write_max = write_ns;
+			}
+			if (ms_since(write_t0, write_t1) > 10.0) {
+				out_slow_writes++;
+			}
+			out_cycles++;
+			if (!out_first_write) {
+				out_first_write = true;
+				out_first_write_t = write_t1;
+				if (trace_starts <= TRACE_STARTS) {
+					say("hakios: trace: speaker first write at %.1f ms: %u frames, peak %d\n",
+					    ms_since(out_t0, write_t1), (unsigned)frames, peak);
+				}
+			}
+			if (!out_first_sound && peak > 0) {
+				out_first_sound = true;
+				out_first_sound_t = write_t1;
+				out_first_sound_frames = written;
+				if (trace_starts <= TRACE_STARTS) {
+					say("hakios: trace: speaker first sound at %.1f ms, after %llu frames, peak %d\n",
+					    ms_since(out_t0, write_t1), (unsigned long long)written, peak);
+				}
+			}
+		}
 	}
 	return 0;
 }
