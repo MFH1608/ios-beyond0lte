@@ -2553,11 +2553,6 @@ hakios_mali_init(void)
 	(void)PE_parse_boot_argn("mali_gov", &mali_gov, sizeof(mali_gov));
 	(void)PE_parse_boot_argn("mali_nap_us", &mali_nap_us, sizeof(mali_nap_us));
 	mali_nap_us = mali_nap_us < 10 ? 10 : mali_nap_us > 1000 ? 1000 : mali_nap_us;
-	lck_mtx_lock(&mali_df_lock);
-	df_last = mach_absolute_time();
-	df_busy = df_idle = 0;
-	df_busy_count = 0;
-	lck_mtx_unlock(&mali_df_lock);
 	{
 		uint32_t on = 1;        /* B2L: on by default, b2l_mali=0 off */
 		(void)PE_parse_boot_argn("b2l_mali", &on, sizeof(on));
