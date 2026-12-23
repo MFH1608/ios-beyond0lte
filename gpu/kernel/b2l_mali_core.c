@@ -1917,6 +1917,78 @@ static LCK_MTX_DECLARE(mali_queue_lock, &mali_lock_group);
 static uint64_t sec_busy, sec_queued;
 static uint32_t sec_jobs;
 
+/*
+ * Mainline panfrost_devfreq.c utilization: busy/idle time between job start and end, sampled by the GPU DVFS
+ * governor in platform/s10/kernel/B2LCPU.cpp (hakios_mali_devfreq_sample(), every 16 ms). Busy is recorded around
+ * the job the worker runs, idle otherwise; the sample returns and resets both accumulators like get_dev_status().
+ */
+static uint64_t df_last;
+static uint64_t df_busy, df_idle;
+static int df_busy_count;
+static LCK_MTX_DECLARE(mali_df_lock, &mali_lock_group);
+
+static void
+mali_df_update_locked(uint64_t now)
+{
+	if (df_last == 0) {
+		df_last = now;
+		return;
+	}
+	if (df_busy_count > 0) {
+		df_busy += now - df_last;
+	} else {
+		df_idle += now - df_last;
+	}
+	df_last = now;
+}
+
+static void
+mali_df_record_busy(void)
+{
+	uint64_t now = mach_absolute_time();
+
+	lck_mtx_lock(&mali_df_lock);
+	mali_df_update_locked(now);
+	df_busy_count++;
+	lck_mtx_unlock(&mali_df_lock);
+}
+
+static void
+mali_df_record_idle(void)
+{
+	uint64_t now = mach_absolute_time();
+
+	lck_mtx_lock(&mali_df_lock);
+	mali_df_update_locked(now);
+	if (df_busy_count > 0) {
+		df_busy_count--;
+	}
+	lck_mtx_unlock(&mali_df_lock);
+}
+
+int hakios_mali_devfreq_sample(uint64_t *busy_ns, uint64_t *total_ns);
+
+int
+hakios_mali_devfreq_sample(uint64_t *busy_ns, uint64_t *total_ns)
+{
+	uint64_t now = mach_absolute_time(), busy, idle;
+
+	if (reached < STEPS) {
+		return 0;
+	}
+	lck_mtx_lock(&mali_df_lock);
+	mali_df_update_locked(now);
+	busy = df_busy;
+	idle = df_idle;
+	df_busy = 0;
+	df_idle = 0;
+	lck_mtx_unlock(&mali_df_lock);
+	absolutetime_to_nanoseconds(busy, busy_ns);
+	absolutetime_to_nanoseconds(idle, total_ns);
+	*total_ns += *busy_ns;
+	return 1;
+}
+
 /* PLL_G3D's rate as its registers say, in MHz; 26 when the G3D is on the oscillator */
 static uint32_t
 pll_mhz(void)
@@ -2262,7 +2334,9 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 			uint64_t began = mach_absolute_time(), now, ns;
 
 			mali_diag_fault_seq = seq;   /* B1L-0126: the job running, named if it faults */
+			mali_df_record_busy();
 			uint32_t b2l_status = hakios_mali_submit(chain, fragment);
+			mali_df_record_idle();
 			if (b2l_status != 0) {
 				gMaliFailed++;
 				uint32_t k = b2l_failures.count % 32;   /* B1L-0093 */
@@ -2479,6 +2553,11 @@ hakios_mali_init(void)
 	(void)PE_parse_boot_argn("mali_gov", &mali_gov, sizeof(mali_gov));
 	(void)PE_parse_boot_argn("mali_nap_us", &mali_nap_us, sizeof(mali_nap_us));
 	mali_nap_us = mali_nap_us < 10 ? 10 : mali_nap_us > 1000 ? 1000 : mali_nap_us;
+	lck_mtx_lock(&mali_df_lock);
+	df_last = mach_absolute_time();
+	df_busy = df_idle = 0;
+	df_busy_count = 0;
+	lck_mtx_unlock(&mali_df_lock);
 	{
 		uint32_t on = 1;        /* B2L: on by default, b2l_mali=0 off */
 		(void)PE_parse_boot_argn("b2l_mali", &on, sizeof(on));
