@@ -24,6 +24,8 @@ codesign.patch    bsd/kern/kern_cs.c bsd/kern/kern_exec.c bsd/kern/mach_loader.c
 
 sandbox.patch     security/
 
+apfs.patch        bsd/vfs/vfs_conf.c
+
 filesystem.patch  bsd/vfs/ bsd/kern/decmpfs.c bsd/kern/bsd_init.c iokit/bsddev/IOKitBSDInit.cpp bsd/sys/pthread_internal.h
 
 crypto.patch      libkern/crypto/

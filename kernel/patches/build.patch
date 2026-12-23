@@ -1,3 +1,19 @@
+diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
+index a4d2504..aad7299 100644
+--- a/bsd/conf/Makefile.arm64
++++ b/bsd/conf/Makefile.arm64
+@@ -5,6 +5,11 @@
+ # Inline assembly doesn't interact well with LTO
+ fbt_arm.o_CFLAGS_ADD += $(CFLAGS_NOLTO_FLAG)
+ 
++# libdeflate's arm headers (bsd/miscfs/apfs/libdeflate) include the compiler's own <arm_acle.h>
++# and <arm_neon.h>, which the kernel's include paths do not have: they come after those paths,
++# so the kernel's <stdint.h> and the rest are still the ones found.
++apfs_deflate.o_CFLAGS_ADD += -idirafter $(shell $(CC) -print-resource-dir)/include
++
+ kern_csr.o_INCFLAGS += -I$(SRCROOT)/osfmk
+ kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
+ 
 diff --git a/bsd/conf/Makefile.template b/bsd/conf/Makefile.template
 index c4cbbe9..8d2858f 100644
 --- a/bsd/conf/Makefile.template
@@ -41,7 +57,7 @@ index c4cbbe9..8d2858f 100644
 +
 +b2l_persona_seed.o_CFLAGS_ADD += -mgeneral-regs-only
 diff --git a/bsd/conf/files b/bsd/conf/files
-index 60d8aa6..91c7456 100644
+index 60d8aa6..61c5b0e 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
 @@ -103,6 +103,15 @@ bsd/dev/dtrace/fasttrap.c		optional config_dtrace
@@ -60,7 +76,29 @@ index 60d8aa6..91c7456 100644
  bsd/dev/mem.c				standard
  bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
-@@ -380,6 +389,9 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -156,6 +165,21 @@ bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
+ 
++# APFS (backported from oosexgang/hakios-xnu-kernel fs/apfs).
++bsd/miscfs/apfs/apfs_deflate.c	optional apfs
++bsd/miscfs/apfs/apfs_zbitmap.c	optional apfs
++bsd/miscfs/apfs/apfs_lib.c		optional apfs
++bsd/miscfs/apfs/apfs_write.c	optional apfs
++bsd/miscfs/apfs/apfs_store.c	optional apfs
++bsd/miscfs/apfs/apfs_vfsops.c	optional apfs
++bsd/miscfs/apfs/apfs_vnops.c	optional apfs
++bsd/miscfs/apfs/apfs_node.c	optional apfs
++bsd/miscfs/apfs/apfs_w.c		optional apfs
++bsd/miscfs/apfs/apfs_bt.c		optional apfs
++bsd/miscfs/apfs/apfs_fsw.c		optional apfs
++bsd/miscfs/apfs/apfs_rw.c		optional apfs
++bsd/vfs/b2l_apfs_support.c		optional apfs
++
+ bsd/miscfs/routefs/routefs_ops.c	optional routefs
+ 
+ bsd/kern/decmpfs.c			standard
+@@ -380,6 +404,9 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -70,7 +108,7 @@ index 60d8aa6..91c7456 100644
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -624,3 +636,64 @@ bsd/skywalk/packet/packet_kern.c		optional skywalk bound-checks
+@@ -624,3 +651,64 @@ bsd/skywalk/packet/packet_kern.c		optional skywalk bound-checks
  bsd/skywalk/packet/pbufpool.c			optional skywalk bound-checks
  bsd/skywalk/packet/pbufpool_kern.c		optional skywalk bound-checks
  bsd/dev/cpu_copy_in_cksum_gen.c			optional skywalk bound-checks

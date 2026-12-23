@@ -2,6 +2,7 @@
 # to the tree directory; a file line names one file (it then leaves its directory's line). New files in the tree go to
 # the first place whose tree path is ".". Topic directories are flat: this table says where each file lands in xnu.
 kernel/overlay                 .
+fs/apfs                        bsd/miscfs/apfs
 kernel/cache                   bsd/kern
 platform/s10/smp               iokit/Kernel/arm
 drivers/audio                  iokit/Kernel/arm
