@@ -489,7 +489,7 @@ static int b2l_acpm_send_rate(struct b2l_acpm *a, uint32_t idx, uint32_t khz)
  * channel from the thermal thread, so no other locking is needed. */
 static struct b2l_acpm_table b2l_gpu_opp, b2l_gpu_mif_opp;
 static uint32_t b2l_gpu_dyn, b2l_gpu_mif_on;
-static uint32_t b2l_gpu_max_khz = 702000, b2l_gpu_min_khz = 156000;
+static uint32_t b2l_gpu_max_khz = 650000, b2l_gpu_min_khz = 156000;   /* B1L-0110: 650 MHz default max; b2l_gpu_max_khz=702000 unlocks 702 */
 static uint32_t b2l_gpu_up_pct = 35, b2l_gpu_down_pct = 10, b2l_gpu_poll_ms = 16;
 static uint32_t b2l_gpu_fastest, b2l_gpu_slowest, b2l_gpu_cap, b2l_gpu_level = 0xffffffffu, b2l_gpu_khz;
 static uint32_t b2l_gpu_mif_rate, b2l_gpu_ups, b2l_gpu_downs, b2l_gpu_mif_switches, b2l_gpu_errors;
@@ -852,8 +852,8 @@ static void b2l_dvfs_start(processor_t const procs[MAX_CPUS])
     }
     if (sent) { IOSleep(50); b2l_measure_all("after-dvfs", procs); }
     /* GPU DVFS/OPP: mainline panfrost_devfreq.c + simple_ondemand over ACPM G3D (index 10) and MIF (index 0).
-     * Boot args: b2l_gpu_dvfs=0 off; b2l_gpu_max_khz (702000), b2l_gpu_min_khz (156000), b2l_gpu_mif=0 no MIF
-     * scaling, b2l_gpu_poll_ms (16), b2l_gpu_up_pct (35), b2l_gpu_down_pct (10). */
+     * Boot args: b2l_gpu_dvfs=0 off; b2l_gpu_max_khz (650000, 702000 opt-in), b2l_gpu_min_khz (156000),
+     * b2l_gpu_mif=0 no MIF scaling, b2l_gpu_poll_ms (16), b2l_gpu_up_pct (35), b2l_gpu_down_pct (10). */
     uint32_t gpu_dvfs = 1, gpu_mif = 1;
     PE_parse_boot_argn("b2l_gpu_dvfs", &gpu_dvfs, sizeof(gpu_dvfs));
     PE_parse_boot_argn("b2l_gpu_max_khz", &b2l_gpu_max_khz, sizeof(b2l_gpu_max_khz));
