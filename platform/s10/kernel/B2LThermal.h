@@ -153,7 +153,7 @@ static inline uint32_t b2l_gpu_opp_index(const uint32_t *rate, uint32_t count, u
 	if (count == 0) return 0;
 	if (max_i >= count) max_i = count - 1;
 	if (min_i >= count) min_i = count - 1;
-	if (max_i > min_i) max_i = min_i;
+	if (min_i < max_i) min_i = max_i;
 	if (want_khz == B2L_GPU_MAX_KHZ || want_khz >= rate[max_i]) return max_i;
 	uint32_t i = max_i;
 	while (i < min_i && rate[i] > want_khz) i++;
