@@ -732,13 +732,22 @@ mesa_available(void)
 		if (push) {
 			setenv("B2L_PAN_PUSH_ALL", "1", 0);
 		}
-		char dir[64];
-		snprintf(dir, sizeof(dir), push ? "/private/var/tmp/b2l-mesa-cache-push-%u" : "/private/var/tmp/b2l-mesa-cache-%u",
+		char dir[80];
+		/* B2L (S10e): iOS empties /private/var/tmp at every boot (the boot-6/boot-7 cache there was created
+		 * fresh each time and found 0 shaders), so keep the cache on the root HFSX volume under /b2l-dump,
+		 * which is 01777 and survives boots. A process whose sandbox refuses /b2l-dump (or runs before it is
+		 * published) still gets the per-boot directory in /private/var/tmp. */
+		snprintf(dir, sizeof(dir), push ? "/b2l-dump/mesa-cache-push-%u" : "/b2l-dump/mesa-cache-%u",
 			 (unsigned)geteuid());
-		/* never the old directory, whose variants were compiled without the push: a sandboxed daemon that may not
-		 * make this one gets a new name there instead (no cache at all if it may not write that either) */
-		setenv("MESA_SHADER_CACHE_DIR", mkdir(dir, 0700) == 0 || errno == EEXIST ? dir :
-		       push ? "/b2l-dump/mesa-cache-push" : "/b2l-dump/mesa-cache", 0);
+		if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
+			snprintf(dir, sizeof(dir), push ? "/private/var/tmp/b2l-mesa-cache-push-%u" : "/private/var/tmp/b2l-mesa-cache-%u",
+				 (unsigned)geteuid());
+			if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
+				snprintf(dir, sizeof(dir), push ? "/b2l-dump/mesa-cache-push" : "/b2l-dump/mesa-cache");
+			}
+		}
+		/* never the old directory, whose variants were compiled without the push */
+		setenv("MESA_SHADER_CACHE_DIR", dir, 0);
 		/* B1L-0478: no transaction elimination (tile CRCs): HakiOS's Mali port saw tiles of an older picture stay
 		 * when an IOSurface's memory changed behind the resource -- like our striped icons */
 		setenv("PAN_MESA_DEBUG", "nocrc", 0);
