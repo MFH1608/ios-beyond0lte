@@ -1074,7 +1074,7 @@ index 52600b9..f9abc86 100644
     if (next_tmp_prsrc) {
        tmp_prsrc->next = next_tmp_prsrc;
 diff --git a/src/gallium/drivers/panfrost/pan_shader.c b/src/gallium/drivers/panfrost/pan_shader.c
-index 7c7c50e..64757f4 100644
+index 7c7c50e..86c2487 100644
 --- a/src/gallium/drivers/panfrost/pan_shader.c
 +++ b/src/gallium/drivers/panfrost/pan_shader.c
 @@ -1,3 +1,4 @@
@@ -1082,7 +1082,7 @@ index 7c7c50e..64757f4 100644
  /*
   * Copyright (c) 2022 Amazon.com, Inc. or its affiliates.
   * Copyright (C) 2019-2022 Collabora, Ltd.
-@@ -36,6 +37,36 @@
+@@ -36,6 +37,76 @@
  #include "nir_serialize.h"
  #include "pan_bo.h"
  #include "pan_context.h"
@@ -1094,24 +1094,64 @@ index 7c7c50e..64757f4 100644
 +static unsigned b2l_sc_hit, b2l_sc_miss, b2l_sc_none, b2l_sc_lines;
 +extern uint64_t b2l_sc_key_ns, b2l_sc_get_ns;   /* B2L (B1L-0289): pan_disk_cache.c */
 +static uint64_t b2l_sc_hit_ns, b2l_sc_compile_ns, b2l_sc_longest_ns;
++static uint64_t b2l_sc_retrieve_ns, b2l_sc_prep_ns, b2l_sc_backend_ns, b2l_sc_store_ns;
++static unsigned b2l_sc_cold_lines;
++/* B2L: split a cold shader's cost so a 30 s compile says whether the time is disk cache I/O, NIR lowering or the
++ * Bifrost backend. Written by panfrost_shader_compile on this thread, read by panfrost_shader_get right after. */
++static __thread uint64_t b2l_last_prep_ns, b2l_last_backend_ns;
++static __thread unsigned b2l_last_nir_in, b2l_last_nir_out, b2l_last_stage;
++static unsigned
++b2l_sc_nir_count(const nir_shader *s)
++{
++   unsigned n = 0;
++   nir_foreach_function_impl(impl, s) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            (void)instr;
++            n++;
++         }
++      }
++   }
++   return n;
++}
 +static void
-+b2l_sc_count(int what, uint64_t ns)   /* 0 found, 1 compiled, 2 compiled without a cache */
++b2l_sc_count(int what, uint64_t ns, uint64_t retrieve_ns, uint64_t prep_ns, uint64_t backend_ns,
++             uint64_t store_ns, unsigned nir_in, unsigned nir_out, unsigned stage, uint32_t binary_size)
 +{
 +   unsigned *n = what == 0 ? &b2l_sc_hit : what == 1 ? &b2l_sc_miss : &b2l_sc_none;
 +   __atomic_add_fetch(n, 1, __ATOMIC_RELAXED);
 +   unsigned total = b2l_sc_hit + b2l_sc_miss + b2l_sc_none;
 +   __atomic_add_fetch(what == 0 ? &b2l_sc_hit_ns : &b2l_sc_compile_ns, ns, __ATOMIC_RELAXED);
++   __atomic_add_fetch(&b2l_sc_retrieve_ns, retrieve_ns, __ATOMIC_RELAXED);
++   if (what != 0) {
++      __atomic_add_fetch(&b2l_sc_prep_ns, prep_ns, __ATOMIC_RELAXED);
++      __atomic_add_fetch(&b2l_sc_backend_ns, backend_ns, __ATOMIC_RELAXED);
++      __atomic_add_fetch(&b2l_sc_store_ns, store_ns, __ATOMIC_RELAXED);
++   }
 +   if (what != 0 && ns > b2l_sc_longest_ns)
 +      b2l_sc_longest_ns = ns;
++   if (what != 0 && ns > 200000000ull && b2l_sc_cold_lines < 24) {
++      b2l_sc_cold_lines++;
++      char cold[300];
++      snprintf(cold, sizeof(cold), "B2L SHADERCOLD: %s %d: stage %u, %u -> %u instr, %llu ms "
++               "(retrieve %llu, prep %llu, backend %llu, store %llu), binary %u B", getprogname(), getpid(), stage,
++               nir_in, nir_out, (unsigned long long)(ns / 1000000),
++               (unsigned long long)(retrieve_ns / 1000000), (unsigned long long)(prep_ns / 1000000),
++               (unsigned long long)(backend_ns / 1000000), (unsigned long long)(store_ns / 1000000), binary_size);
++      (void)sysctlbyname("kern.hakios.say", NULL, NULL, cold, strlen(cold));
++   }
 +   /* shortcut: racy reads of the other counters, good enough for a log line */
 +   if ((total <= 5 || total % 25 == 0 || (what != 0 && ns > 500000000ull)) && b2l_sc_lines < 80) {
 +      b2l_sc_lines++;
-+      char line[256];
++      char line[320];
 +      snprintf(line, sizeof(line), "B2L SHADERCACHE: %s %d: %u found (%llu ms), %u compiled, %u without cache "
-+               "(%llu ms compiling, longest %llu ms); key %llu ms, read %llu ms", getprogname(), getpid(), b2l_sc_hit,
++               "(%llu ms compiling, longest %llu ms); key %llu ms, read %llu ms; retrieve %llu ms, prep %llu ms, "
++               "backend %llu ms, store %llu ms", getprogname(), getpid(), b2l_sc_hit,
 +               (unsigned long long)(b2l_sc_hit_ns / 1000000), b2l_sc_miss, b2l_sc_none,
 +               (unsigned long long)(b2l_sc_compile_ns / 1000000), (unsigned long long)(b2l_sc_longest_ns / 1000000),
-+               (unsigned long long)(b2l_sc_key_ns / 1000000), (unsigned long long)(b2l_sc_get_ns / 1000000));
++               (unsigned long long)(b2l_sc_key_ns / 1000000), (unsigned long long)(b2l_sc_get_ns / 1000000),
++               (unsigned long long)(b2l_sc_retrieve_ns / 1000000), (unsigned long long)(b2l_sc_prep_ns / 1000000),
++               (unsigned long long)(b2l_sc_backend_ns / 1000000), (unsigned long long)(b2l_sc_store_ns / 1000000));
 +      (void)sysctlbyname("kern.hakios.say", NULL, NULL, line, strlen(line));
 +   }
 +}
@@ -1119,7 +1159,18 @@ index 7c7c50e..64757f4 100644
  
  static struct panfrost_uncompiled_shader *
  panfrost_alloc_shader(const nir_shader *nir)
-@@ -201,7 +232,9 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
+@@ -115,6 +186,10 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
+                         struct panfrost_shader_binary *out)
+ {
+    struct panfrost_device *dev = pan_device(&screen->base);
++#ifdef __APPLE__
++   b2l_last_nir_in = b2l_sc_nir_count(ir);
++   uint64_t b2l_c0 = os_time_get_nano();
++#endif
+ 
+    nir_shader *s = nir_shader_clone(NULL, ir);
+ 
+@@ -201,7 +276,9 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
      * When we switch to pushing UBOs with a compute kernel (or CSF instructions)
      * we can relax this. */
     assert(s->info.first_ubo_is_default_ubo);
@@ -1130,28 +1181,60 @@ index 7c7c50e..64757f4 100644
  
     if (out->sysvals.sysval_count != 0) {
        unsigned sysval_ubo = s->info.num_ubos - 1;
-@@ -239,6 +272,9 @@ panfrost_shader_get(struct pipe_screen *pscreen,
+@@ -210,8 +287,17 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
+ 
+    /* Lower resource indices */
+    NIR_PASS(_, s, panfrost_nir_lower_res_indices, &inputs);
++#ifdef __APPLE__
++   b2l_last_prep_ns = os_time_get_nano() - b2l_c0;
++   b2l_last_nir_out = b2l_sc_nir_count(s);
++   b2l_last_stage = s->info.stage;
++   uint64_t b2l_c2 = os_time_get_nano();
++#endif
+ 
+    screen->vtbl.compile_shader(s, &inputs, &out->binary, &out->info);
++#ifdef __APPLE__
++   b2l_last_backend_ns = os_time_get_nano() - b2l_c2;
++#endif
+ 
+    assert(req_local_mem >= out->info.wls_size);
+    out->info.wls_size = req_local_mem;
+@@ -239,6 +325,27 @@ panfrost_shader_get(struct pipe_screen *pscreen,
     /* Try to retrieve the variant from the disk cache. If that fails,
      * compile a new variant and store in the disk cache for later reuse.
      */
 +#ifdef __APPLE__
 +   uint64_t b2l_t0 = os_time_get_nano();   /* B2L (B1L-0288) */
-+#endif
++   bool b2l_hit = panfrost_disk_cache_retrieve(screen->disk_cache, uncompiled, &state->key, &res);
++   uint64_t b2l_retrieve_ns = os_time_get_nano() - b2l_t0;
++   if (!b2l_hit) {
++      panfrost_shader_compile(screen, uncompiled->nir, dbg, &state->key,
++                              req_local_mem, uncompiled->fixed_varying_mask,
++                              &res);
++      uint64_t b2l_c1 = os_time_get_nano();
++      uint64_t b2l_prep_ns = b2l_last_prep_ns, b2l_backend_ns = b2l_last_backend_ns;
++      unsigned b2l_nir_in = b2l_last_nir_in, b2l_nir_out = b2l_last_nir_out, b2l_stage = b2l_last_stage;
++      uint32_t b2l_binary_size = (uint32_t)res.binary.size;
++      panfrost_disk_cache_store(screen->disk_cache, uncompiled, &state->key, &res);
++      uint64_t b2l_store_ns = os_time_get_nano() - b2l_c1;
++      b2l_sc_count(screen->disk_cache ? 1 : 2, os_time_get_nano() - b2l_t0, b2l_retrieve_ns, b2l_prep_ns,
++                   b2l_backend_ns, b2l_store_ns, b2l_nir_in, b2l_nir_out, b2l_stage, b2l_binary_size);
++   } else {
++      b2l_sc_count(0, os_time_get_nano() - b2l_t0, b2l_retrieve_ns, 0, 0, 0, 0, 0,
++                   uncompiled->nir->info.stage, 0);
++   }
++#else
     if (!panfrost_disk_cache_retrieve(screen->disk_cache, uncompiled,
                                       &state->key, &res)) {
        panfrost_shader_compile(screen, uncompiled->nir, dbg, &state->key,
-@@ -247,6 +283,11 @@ panfrost_shader_get(struct pipe_screen *pscreen,
- 
+@@ -248,6 +355,7 @@ panfrost_shader_get(struct pipe_screen *pscreen,
        panfrost_disk_cache_store(screen->disk_cache, uncompiled, &state->key,
                                  &res);
-+#ifdef __APPLE__
-+      b2l_sc_count(screen->disk_cache ? 1 : 2, os_time_get_nano() - b2l_t0);
-+   } else {
-+      b2l_sc_count(0, os_time_get_nano() - b2l_t0);
-+#endif
     }
++#endif
  
     state->info = res.info;
+    state->sysvals = res.sysvals;
 diff --git a/src/gallium/frontends/osmesa/osmesa.c b/src/gallium/frontends/osmesa/osmesa.c
 index 6d61677..fc2a84e 100644
 --- a/src/gallium/frontends/osmesa/osmesa.c
