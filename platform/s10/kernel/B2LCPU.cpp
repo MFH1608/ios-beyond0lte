@@ -29,6 +29,7 @@ extern "C" int get_preemption_level(void);
 #include "B2LHaptic.h"  /* B1L-0357: vibrator, fed by /dev/hakios-haptic; MAX77705 bus owned by B2LBattery.h */
 #include "B2LUsb.h"     /* B1L-0374: USB device side, read-only probe */
 extern "C" void hakios_mali_init(void);   /* bsd/dev/b2l_mali_core.c (G3) */
+extern "C" void hakios_mali_clock_report(const char *when);   /* read-only 9820 CMU_CMU/CMU_G3D clock tree */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 #include "b2l_cpu_topology.h"
@@ -742,9 +743,12 @@ static void b2l_dvfs_start(processor_t const procs[MAX_CPUS])
             b2l_early_trace("B2L GPU DVFS: level %u %u kHz %u uV\n", i, gt.rate[i], gt.volt[i]);
         if (!te && gpu_dvfs && gt.rate[0] <= 1000000) gpu_khz = b2l_acpm_pick(&gt, 650001);   /* B1L-0110: 650 MHz fixed (owner); the pick is strictly below */
         if (gpu_khz) {
+            hakios_mali_clock_report("before-request");
             int ge = b2l_acpm_send_rate(&a, 10, gpu_khz);
             b2l_early_trace("B2L GPU DVFS: request %u kHz ret=%d\n", gpu_khz, ge);
             IOLog("B2L GPU DVFS: request %u kHz ret=%d\n", gpu_khz, ge);
+            IOSleep(50);
+            hakios_mali_clock_report("after-request");
         }
     }
     uint32_t thermal = 1;

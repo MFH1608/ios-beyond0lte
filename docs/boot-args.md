@@ -68,7 +68,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
 | `b2l_diag` | `bsd/kern/b2l_amfi.c:204`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
 | `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
-| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:684` |
+| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:685` |
 | `b2l_ext_reset` | `bsd/kern/b2l_apps_layout.h:159` |
 | `b2l_fair_ms` | `iokit/Kernel/arm/B2LMaliService.cpp:495` |
 | `b2l_fb_fastscale` | `iokit/Kernel/arm/B2LFramebuffer.cpp:331` |
@@ -79,10 +79,10 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_fp_launchd` | `bsd/kern/b2l_bt_seed.h:73` |
 | `b2l_gl` | `bsd/kern/b2l_exec_graphics_diag.h:99`, `bsd/kern/b2l_userspace_seed.h:141` |
 | `b2l_gles_app` | `bsd/kern/b2l_exec_graphics_diag.h:174` |
-| `b2l_governor` | `iokit/Kernel/arm/B2LCPU.cpp:603` |
-| `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:873` |
-| `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:735` |
-| `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:896` |
+| `b2l_governor` | `iokit/Kernel/arm/B2LCPU.cpp:604` |
+| `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:877` |
+| `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:736` |
+| `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:900` |
 | `b2l_hang_bt` | `bsd/kern/kern_exit.c:2181` |
 | `b2l_haptic` | `iokit/Kernel/arm/B2LHaptic.h:122` |
 | `b2l_haptic_adt` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:221` |
@@ -94,7 +94,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_keep` | `iokit/Kernel/arm/B2LMaliService.cpp:496` |
 | `b2l_late_free` | `iokit/Kernel/arm/B2LMaliService.cpp:494` |
 | `b2l_log_sec` | `osfmk/arm64/b2l_persistent_log.c:32` |
-| `b2l_mali` | `bsd/dev/b2l_mali_core.c:2442` |
+| `b2l_mali` | `bsd/dev/b2l_mali_core.c:2484` |
 | `b2l_metal` | `bsd/kern/b2l_userspace_seed.h:157`, `iokit/Kernel/arm/B2LMetalAccel.cpp:58` |
 | `b2l_metal_app` | `bsd/kern/b2l_exec_graphics_diag.h:143` |
 | `b2l_metal_test` | `bsd/kern/b2l_exec_graphics_diag.h:100` |
@@ -119,10 +119,10 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_snap` | `iokit/Kernel/arm/B2LMaliService.cpp:493` |
 | `b2l_synth_mac` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:112` |
 | `b2l_system_log` | `bsd/dev/b2l_ufs_disk.c:416` |
-| `b2l_thermal` | `iokit/Kernel/arm/B2LCPU.cpp:751` |
-| `b2l_thr_crit` | `iokit/Kernel/arm/B2LCPU.cpp:568` |
-| `b2l_thr_hi` | `iokit/Kernel/arm/B2LCPU.cpp:566` |
-| `b2l_thr_lo` | `iokit/Kernel/arm/B2LCPU.cpp:567` |
+| `b2l_thermal` | `iokit/Kernel/arm/B2LCPU.cpp:755` |
+| `b2l_thr_crit` | `iokit/Kernel/arm/B2LCPU.cpp:569` |
+| `b2l_thr_hi` | `iokit/Kernel/arm/B2LCPU.cpp:567` |
+| `b2l_thr_lo` | `iokit/Kernel/arm/B2LCPU.cpp:568` |
 | `b2l_touch_glove` | `iokit/Kernel/arm/B2LInput.cpp:128` |
 | `b2l_unsealed_root` | `bsd/kern/b2l_root_policy.c:16` |
 | `b2l_usb` | `iokit/Kernel/arm/B2LUsb.h:31` |

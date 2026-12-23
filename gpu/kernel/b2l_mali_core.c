@@ -7,6 +7,8 @@
  *     S-Boot leaves it (seen in B1L-0016); this port never powers it, never touches a PLL or a PMIC rail (the G3D's
  *     DVFS goes through ACPM, step G4), so steps 2-3 only check;
  *   - on by default up to step 9 (the service), boot-arg b2l_mali=0 off, mali=N still stops at step N;
+ *   - 9820 G3D clock tree read-only diagnostics: CMU_CMU (PLL_G3D, G3D_SWITCH divider/gate) and CMU_G3D (muxes,
+ *     BUSD/BUSP dividers, GPU core gate) are mapped and decoded by g3d_clocks_say() / hakios_mali_clock_report();
  *   - no loader log, no MFC/DPU carve-outs, no TMU hook.
  * HakiOS's own description follows.
  */
@@ -234,27 +236,43 @@ static const struct { uint32_t at, mask, value; const char *name; } g3d_lpm[] = 
 	{ 0x15ac, 0x1u, 0x1u, "PWR_EMBEDDED_G3D" },
 };
 
-#define CMU_G3D_PHYS            0x17400000UL
-#define CMU_G3D_SIZE            0x2000          /* the bus dividers are at +0x1800 */
-#define PLL_LOCKTIME            0x000
-#define MUX_G3D_USER            0x100           /* PLL_CON0_MUX_CLKCMU_EMBEDDED_G3D_USER: MUX_SEL set on, cleared off */
-#define PLL_CON0                0x140           /* PLL_G3D */
-#define PLL_CON2                0x148           /* PLL_CON2_LOCK while the PLL locks and the domain is on, _OFF after */
-#define MUX_CLK_G3D_BUSD        0x1000
-#define DIV_CLK_G3D_BUSD        0x1800
-#define DIV_CLK_G3D_BUSP        0x1804
+/*
+ * B2L: the Exynos 9820's G3D clock registers (LineageOS lineage-23.2, cal-if/exynos9820/cmucal-sfr.c and
+ * exynos9820-mali_common.dtsi). PLL_G3D is a PLL_0818X in the always-on top CMU (CMU_CMU at 0x1a240000), not in
+ * CMU_G3D; CMU_G3D (0x18400000) holds the muxes and dividers of the embedded G3D domain. The GPU core
+ * (CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK) is gated from MUX_CLKCMU_EMBEDDED_G3D_USER, whose parents are
+ * OSCCLK_EMBEDDED_G3D (100 MHz) and DIV_CLK_G3D_BUSD; DIV_CLK_G3D_BUSD is MUX_CLK_G3D_BUSD (/1), itself selecting
+ * between MUX_CLKCMU_G3D_BUS_USER (OSCCLK_G3D 26 MHz / PLL_G3D) and MUX_CLKCMU_G3D_SWITCH_USER (OSCCLK_G3D /
+ * CLKCMU_G3D_SWITCH, PLL_SHARED2 800 MHz gated in CMU_CMU and divided at CMU_CMU+0x1870).
+ */
+#define CMU_CMU_PHYS            0x1a240000UL
+#define CMU_CMU_SIZE            0x8000
+#define CMU_G3D_PHYS            0x18400000UL
+#define CMU_G3D_SIZE            0x8000
+#define PLL_LOCKTIME            0x008           /* PLL_LOCKTIME_PLL_G3D, CMU_CMU */
+#define PLL_CON0                0x140           /* PLL_CON0_PLL_G3D, CMU_CMU */
+#define PLL_CON2                0x148           /* PLL_CON2_PLL_G3D, CMU_CMU */
+#define DIV_CLKCMU_G3D_SWITCH   0x1870          /* CMU_CMU: DIVRATIO [2:0], BUSY bit 16 */
+#define GATE_CLKCMU_G3D_SWITCH  0x208c          /* CMU_CMU: CG_VAL bit 21, MANUAL bit 20 */
+#define MUX_EMBEDDED_G3D_USER   0x100           /* CMU_G3D: PLL_CON0_MUX_CLKCMU_EMBEDDED_G3D_USER, bit 4 */
+#define MUX_G3D_BUS_USER        0x120           /* CMU_G3D: PLL_CON0_MUX_CLKCMU_G3D_BUS_USER, bit 4 */
+#define MUX_G3D_SWITCH_USER     0x140           /* CMU_G3D: PLL_CON0_MUX_CLKCMU_G3D_SWITCH_USER, bit 4 */
+#define MUX_CLK_G3D_BUSD        0x1000          /* CMU_G3D: select bit 0, busy bit 16 */
+#define DIV_CLK_G3D_BUSD        0x1800          /* CMU_G3D: fixed /1, busy bit 16 */
+#define DIV_CLK_G3D_BUSP        0x1804          /* CMU_G3D: DIVRATIO [2:0], busy bit 16 */
+#define GATE_GPU_CLK            0x2004          /* CMU_G3D: CLK_CON_GAT_CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK */
 #define CLK_CON_BUSY            (1u << 16)
-#define MUX_SEL                 (1u << 4)       /* PLL_CON0: the PLL's output, not the oscillator; +0x100: CMU's clock */
-#define MUX_BUSY                (1u << 7)       /* PLL_CON0: the mux still moving */
+#define MUX_SEL                 (1u << 4)       /* mux PLL_CON0 bit 4; on PLL_CON0_PLL_G3D bit 4 is flexpmu's on/off bit */
+#define MUX_BUSY                (1u << 7)       /* mux PLL_CON0: the mux still moving */
+#define GATE_CG_VAL             (1u << 21)      /* gate register: clock enabled value (MANUAL=1) */
+#define GATE_MANUAL             (1u << 20)      /* gate register: manual (software) control */
+#define GATE_AUTO               (1u << 28)      /* gate register: automatic gating, 1 = gated */
 #define PLL_ENABLE              (1u << 31)
 #define PLL_STABLE              (1u << 29)
-#define PLL_PMS                 ((0x3ffu << 16) | (0x3fu << 8) | 7u)
-#define PLL_CON2_LOCK           0x30000003u
-#define PLL_CON2_OFF            0x10000001u
 #define PLL_FIN_KHZ             26000ull
-#define PLL_LOCK_FACTOR         150u            /* PLL_LOCKTIME = P x 150 */
-#define PLL_STABLE_US           20000u
-#define MUX_BUSY_US             1000u
+#define G3D_OSC_KHZ             26000u          /* OSCCLK_G3D */
+#define EMBEDDED_G3D_OSC_KHZ    100000u         /* OSCCLK_EMBEDDED_G3D */
+#define G3D_SWITCH_PARENT_KHZ   800000u         /* PLL_SHARED2, parent of GATE_CLKCMU_G3D_SWITCH */
 /*
  * the rates (mali_mhz): the S9+ port's three, M, P, S on the 26 MHz oscillator, each inside PLL_1018X's limits (26 / P
  * from 2 to 8 MHz, 26 x M / P from 600 to 1200 MHz: Samsung's pll_spec.c)
@@ -279,7 +297,7 @@ static uint32_t mali_pll = 0;                   /* B2L: never (G4 uses ACPM) */
 
 SYSCTL_NODE(_kern, OID_AUTO, hakios, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "B2L: HakiOS-derived drivers");
 
-static vm_offset_t pmu, cmu_g3d, mali;
+static vm_offset_t pmu, cmu_cmu, cmu_g3d, mali;
 static uint32_t reached, gpu_id, shader_mask, l2_mask, last_step, step;
 static bool powered_here;               /* step 2 switched the domain on: off again if the steps end short */
 static bool gpu_answered;               /* step 4 read a G72: a soft reset before the power goes */
@@ -466,7 +484,7 @@ static inline uint32_t
 rd(vm_offset_t base, uint32_t at)
 {
 	if (base == 0) {
-		return 0;               /* B2L: CMU_G3D is never mapped here */
+		return 0;               /* B2L: an unmapped block is not read */
 	}
 	return *(volatile uint32_t *)(base + at);
 }
@@ -881,87 +899,123 @@ unmap_pages(uint64_t gpu, uint64_t size)
 
 /* ---- the Exynos 9810's side: the supply, the clock, power, the TrustZone protection controller ---- */
 
-/* PLL_G3D as it is, said; its PLL_CON0 back. */
-static uint32_t
-pll_say(const char *when)
+/* B2L: map the 9820's clock units once (CMU_CMU is always on; CMU_G3D is outside the GPU's power domain). */
+static bool
+clock_regs_map(void)
 {
-	uint32_t con0 = rd(cmu_g3d, PLL_CON0);
-	uint32_t m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
-	uint32_t khz = p != 0 ? (uint32_t)(PLL_FIN_KHZ * m / ((uint64_t)p << s)) : 0;
+	if (cmu_cmu == 0) {
+		cmu_cmu = ml_io_map(CMU_CMU_PHYS, CMU_CMU_SIZE);
+	}
+	if (cmu_g3d == 0) {
+		cmu_g3d = ml_io_map(CMU_G3D_PHYS, CMU_G3D_SIZE);
+	}
+	return cmu_cmu != 0 && cmu_g3d != 0;
+}
 
-	say("mali: %u: PLL_G3D %s: PLL_CON0 %#x: M %u, P %u, S %u, %u.%03u MHz from 26 MHz; %s, %s; the G3D on %s%s; "
-	    "PLL_CON2 %#x\n", step, when, con0, m, p, s, khz / 1000, khz % 1000, (con0 & PLL_ENABLE) ? "enabled" :
-	    "not enabled", (con0 & PLL_STABLE) ? "stable" : "NOT STABLE", (con0 & MUX_SEL) ? "the PLL" : "the oscillator",
-	    (con0 & MUX_BUSY) ? " (the mux still moving)" : "", rd(cmu_g3d, PLL_CON2));
-	return con0;
+/* B2L: a gate register's path (ra.c's rule: MANUAL=1 -> CG_VAL is the pass bit; MANUAL=0 -> automatic gating). */
+static bool
+gate_path_open(uint32_t v)
+{
+	if (v & GATE_MANUAL) {
+		return (v & GATE_CG_VAL) != 0;
+	}
+	return true;            /* auto gating: the hardware gates only while the block is idle */
+}
+
+static const char *
+gate_state(uint32_t v)
+{
+	if (v & GATE_MANUAL) {
+		return (v & GATE_CG_VAL) ? "manual, CG_VAL=1 (on)" : "manual, CG_VAL=0 (OFF)";
+	}
+	return (v & GATE_AUTO) ? "auto, gating enabled (bit28=1)" : "auto, gating disabled (bit28=0)";
+}
+
+/*
+ * B2L: the Exynos 9820's G3D clock tree as it is, read only. PLL_G3D (PLL_0818X) and the G3D_SWITCH gate/divider are
+ * in CMU_CMU; the muxes, BUSD/BUSP dividers and the GPU core gate are in CMU_G3D. The GPU core clock is
+ * CLK_BLK_G3D_UID_GPU_IPCLKPORT_CLK: gate CMU_G3D+0x2004 <- MUX_CLKCMU_EMBEDDED_G3D_USER (CMU_G3D+0x100: 100 MHz
+ * OSCCLK_EMBEDDED_G3D or DIV_CLK_G3D_BUSD) <- MUX_CLK_G3D_BUSD (+0x1000: MUX_CLKCMU_G3D_BUS_USER +0x120, 26 MHz or
+ * PLL_G3D, or MUX_CLKCMU_G3D_SWITCH_USER +0x140, 26 MHz or CLKCMU_G3D_SWITCH = PLL_SHARED2 800 MHz gated at
+ * CMU_CMU+0x208c and divided at CMU_CMU+0x1870). Divider field is the ratio minus one. Nothing is written here.
+ */
+static void
+g3d_clocks_say(const char *when)
+{
+	uint32_t con0 = rd(cmu_cmu, PLL_CON0), con2 = rd(cmu_cmu, PLL_CON2), lock = rd(cmu_cmu, PLL_LOCKTIME);
+	uint32_t divsw = rd(cmu_cmu, DIV_CLKCMU_G3D_SWITCH), gatesw = rd(cmu_cmu, GATE_CLKCMU_G3D_SWITCH);
+	uint32_t emb = rd(cmu_g3d, MUX_EMBEDDED_G3D_USER), bus = rd(cmu_g3d, MUX_G3D_BUS_USER);
+	uint32_t sw = rd(cmu_g3d, MUX_G3D_SWITCH_USER), muxb = rd(cmu_g3d, MUX_CLK_G3D_BUSD);
+	uint32_t dbusd = rd(cmu_g3d, DIV_CLK_G3D_BUSD), dbusp = rd(cmu_g3d, DIV_CLK_G3D_BUSP);
+	uint32_t gpu = rd(cmu_g3d, GATE_GPU_CLK);
+	uint32_t m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
+	uint32_t pll_khz = p != 0 ? (uint32_t)(PLL_FIN_KHZ * m / ((uint64_t)p << s)) : 0;
+	bool pll_on = (con0 & (PLL_ENABLE | PLL_STABLE)) == (PLL_ENABLE | PLL_STABLE);
+	uint32_t sw_div = (divsw & 7) + 1, busp_div = (dbusp & 7) + 1;
+	bool sw_gate_on = gate_path_open(gatesw), gpu_on = gate_path_open(gpu);
+	uint32_t bus_user = (bus & MUX_SEL) ? (pll_on ? pll_khz : 0) : G3D_OSC_KHZ;
+	uint32_t swclk = sw_gate_on ? G3D_SWITCH_PARENT_KHZ / sw_div : 0;
+	uint32_t sw_user = (sw & MUX_SEL) ? swclk : G3D_OSC_KHZ;
+	uint32_t busd = (muxb & 1) ? sw_user : bus_user;
+	uint32_t emb_src = (emb & MUX_SEL) ? busd : EMBEDDED_G3D_OSC_KHZ;
+	uint32_t core = gpu_on ? emb_src : 0;
+
+	say("mali: clocks %s: PLL_G3D (CMU_CMU+0x140) %#x: M %u P %u S %u => %u.%03u MHz (%s), %s/%s, flexpmu bit4 %u; "
+	    "PLL_CON2 %#x, LOCKTIME %#x\n", when, con0, m, p, s, pll_khz / 1000, pll_khz % 1000,
+	    pll_on ? "running" : "not running", (con0 & PLL_ENABLE) ? "enabled" : "not enabled",
+	    (con0 & PLL_STABLE) ? "stable" : "NOT STABLE", (con0 & MUX_SEL) ? 1 : 0, con2, lock);
+	say("mali: clocks %s: CMU_CMU+0x1870 G3D_SWITCH div %u (/%u)%s, +0x208c gate %#x (%s); CMU_G3D+0x100 EMB %#x "
+	    "sel %u (%s)%s\n", when, divsw & 7, sw_div, (divsw & CLK_CON_BUSY) ? " BUSY" : "", gatesw, gate_state(gatesw),
+	    emb, (emb & MUX_SEL) ? 1 : 0, (emb & MUX_SEL) ? "DIV_CLK_G3D_BUSD" : "OSCCLK_EMBEDDED_G3D 100 MHz",
+	    (emb & MUX_BUSY) ? " BUSY" : "");
+	say("mali: clocks %s: CMU_G3D+0x120 BUS %#x sel %u (%s)%s, +0x140 SWITCH %#x sel %u (%s)%s, +0x1000 BUSD %#x "
+	    "sel %u (%s)%s\n", when, bus, (bus & MUX_SEL) ? 1 : 0, (bus & MUX_SEL) ? "PLL_G3D" : "OSCCLK_G3D 26 MHz",
+	    (bus & MUX_BUSY) ? " BUSY" : "", sw, (sw & MUX_SEL) ? 1 : 0,
+	    (sw & MUX_SEL) ? "CLKCMU_G3D_SWITCH" : "OSCCLK_G3D 26 MHz", (sw & MUX_BUSY) ? " BUSY" : "",
+	    muxb, (muxb & 1) ? 1 : 0, (muxb & 1) ? "SWITCH_USER" : "BUS_USER", (muxb & CLK_CON_BUSY) ? " BUSY" : "");
+	say("mali: clocks %s: CMU_G3D+0x1800 DIV_BUSD %#x%s, +0x1804 DIV_BUSP %#x ratio %u (/%u)%s, +0x2004 GPU gate "
+	    "%#x (%s)\n", when, dbusd, (dbusd & CLK_CON_BUSY) ? " BUSY" : "", dbusp, dbusp & 7, busp_div,
+	    (dbusp & CLK_CON_BUSY) ? " BUSY" : "", gpu, gate_state(gpu));
+	say("mali: clocks %s: => BUS_USER %u.%03u, SWITCH %u.%03u, BUSD %u.%03u, EMB %u.%03u, BUSP /%u %u.%03u; GPU core "
+	    "configured gate %s => %u.%03u MHz%s\n", when, bus_user / 1000, bus_user % 1000, sw_user / 1000, sw_user % 1000,
+	    busd / 1000, busd % 1000, emb_src / 1000, emb_src % 1000, busp_div, (busd / busp_div) / 1000,
+	    (busd / busp_div) % 1000, gpu_on ? "on" : "OFF", core / 1000, core % 1000,
+	    (bus & MUX_SEL) && !pll_on ? " (PLL_G3D selected but not running)" : "");
+}
+
+/* Called from B2LCPU's DVFS setup (platform/s10/kernel/B2LCPU.cpp) before and after the ACPM GPU request. */
+void
+hakios_mali_clock_report(const char *when)
+{
+	if (!clock_regs_map()) {
+		say("mali: clocks %s: CMU_CMU (%#lx) or CMU_G3D (%#lx) not mapped\n", when ? when : "?", CMU_CMU_PHYS,
+		    CMU_G3D_PHYS);
+		return;
+	}
+	g3d_clocks_say(when ? when : "?");
 }
 
 static bool
 pll_is(const struct g3d_rate *r)
 {
-	uint32_t con0 = rd(cmu_g3d, PLL_CON0);
+	uint32_t con0 = rd(cmu_cmu, PLL_CON0);
 
 	return ((con0 >> 16) & 0x3ff) == r->m && ((con0 >> 8) & 0x3f) == r->p && (con0 & 7) == r->s &&
-	       (con0 & (PLL_ENABLE | PLL_STABLE | MUX_SEL)) == (PLL_ENABLE | PLL_STABLE | MUX_SEL);
+	       (con0 & (PLL_ENABLE | PLL_STABLE)) == (PLL_ENABLE | PLL_STABLE);
 }
 
 /*
- * PLL_G3D to rate `r`, as the S9+ port switches it (s9p-g3d.c): PLL_CON2 = 0x30000003 (with S-Boot's 0x10000001 the PLL
- * never locks), the lock time; the G3D over to the oscillator and the mux waited for, as a step of its own; the PLL
- * stopped and its dividers cleared, then M/P/S, then ENABLE; STABLE waited for; the G3D back on the PLL and the mux
- * waited for. On a failure the PLL as it was found, on the oscillator if it does not lock again.
+ * B2L: the 9820's PLL_0818X/embedded_g3d switch is not written here. Its enable/lock sequence and the clock tree
+ * differ from the 9810's (CMU_CMU, embedded_g3d mux, G3D_SWITCH), and the ACPM firmware changes the rate (step G4);
+ * the three 9810 M/P/S rates below are not the 9820's table. Read-only diagnostics are in g3d_clocks_say().
  */
 static bool
 pll_switch(const struct g3d_rate *r)
 {
-	uint32_t old_con0 = rd(cmu_g3d, PLL_CON0), old_locktime = rd(cmu_g3d, PLL_LOCKTIME), v;
-	const char *failed;
-
 	if (!pll_quiet) {
-		say("mali: %u: PLL_G3D to %u MHz (M %u, P %u, S %u): PLL_CON2 = %#x, PLL_LOCKTIME = %u, the G3D on the "
-		    "oscillator, the PLL relocked, the G3D back on it\n", step, r->mhz, r->m, r->p, r->s, PLL_CON2_LOCK,
-		    r->p * PLL_LOCK_FACTOR);
+		say("mali: %u: PLL_G3D to %u MHz is not written on the Exynos 9820 (DVFS is the ACPM's; not switched)\n",
+		    step, r->mhz);
 	}
-	wr(cmu_g3d, PLL_CON2, PLL_CON2_LOCK);
-	wr(cmu_g3d, PLL_LOCKTIME, r->p * PLL_LOCK_FACTOR);
-	wr(cmu_g3d, PLL_CON0, rd(cmu_g3d, PLL_CON0) & ~MUX_SEL);
-	if (!wait_for(cmu_g3d, PLL_CON0, MUX_BUSY, 0, MUX_BUSY_US)) {
-		failed = "the mux did not move to the oscillator";
-		goto restore;
-	}
-	v = rd(cmu_g3d, PLL_CON0) & ~(PLL_ENABLE | PLL_PMS);
-	wr(cmu_g3d, PLL_CON0, v);
-	v |= r->m << 16 | r->p << 8 | r->s;
-	wr(cmu_g3d, PLL_CON0, v);
-	wr(cmu_g3d, PLL_CON0, v | PLL_ENABLE);
-	if (!wait_for(cmu_g3d, PLL_CON0, PLL_STABLE, PLL_STABLE, PLL_STABLE_US)) {
-		failed = "the PLL did not lock";
-		goto restore;
-	}
-	wr(cmu_g3d, PLL_CON0, rd(cmu_g3d, PLL_CON0) | MUX_SEL);
-	if (!wait_for(cmu_g3d, PLL_CON0, MUX_BUSY, 0, MUX_BUSY_US) || !pll_is(r)) {
-		failed = "the mux did not move back to the PLL";
-		goto restore;
-	}
-	if (!pll_quiet) {
-		(void)pll_say("switched");
-	}
-	return true;
-
-restore:
-	(void)pll_say(failed);
-	say("mali: %u: %s: PLL_G3D put back as it was found (PLL_CON0 %#x)\n", step, failed, old_con0);
-	wr(cmu_g3d, PLL_CON0, rd(cmu_g3d, PLL_CON0) & ~MUX_SEL);
-	if (wait_for(cmu_g3d, PLL_CON0, MUX_BUSY, 0, MUX_BUSY_US)) {
-		wr(cmu_g3d, PLL_CON0, rd(cmu_g3d, PLL_CON0) & ~PLL_ENABLE);
-		wr(cmu_g3d, PLL_LOCKTIME, old_locktime);
-		wr(cmu_g3d, PLL_CON0, old_con0 & ~MUX_SEL);
-		if (!(old_con0 & PLL_ENABLE) || wait_for(cmu_g3d, PLL_CON0, PLL_STABLE, PLL_STABLE, PLL_STABLE_US)) {
-			wr(cmu_g3d, PLL_CON0, old_con0);
-			(void)wait_for(cmu_g3d, PLL_CON0, MUX_BUSY, 0, MUX_BUSY_US);
-		}
-	}
-	(void)pll_say("put back");
 	return false;
 }
 
@@ -1083,12 +1137,9 @@ g3d_off(void)
 		return;
 	}
 clocks:
-	wr(cmu_g3d, MUX_G3D_USER, rd(cmu_g3d, MUX_G3D_USER) & ~MUX_SEL);
-	wr(cmu_g3d, PLL_CON0, rd(cmu_g3d, PLL_CON0) & ~MUX_SEL);
-	wr(cmu_g3d, PLL_CON2, PLL_CON2_OFF);
-	say("mali: the G3D domain: configuration %#x, status %#x; CMU_G3D +0x100 %#x, PLL_CON0 %#x, PLL_CON2 %#x\n",
-	    rd(pmu, PMU_G3D_CONFIGURATION), rd(pmu, PMU_G3D_STATUS), rd(cmu_g3d, MUX_G3D_USER), rd(cmu_g3d, PLL_CON0),
-	    rd(cmu_g3d, PLL_CON2));
+	say("mali: the G3D domain: configuration %#x, status %#x; 9820 clock handoff is left as the firmware set it (not written)\n",
+	    rd(pmu, PMU_G3D_CONFIGURATION), rd(pmu, PMU_G3D_STATUS));
+	g3d_clocks_say("domain-off");
 	if (rail_changed) {
 		say("mali: BUCK6 back as it was found: B6OUT %#x (%u mV)\n", b6out_found, 300 + b6out_found * 25 / 4);
 		if (b6out_found <= B6OUT_MOST && rail_set(b6out_found)) {
@@ -1108,12 +1159,11 @@ step_look(void)
 {
 	uint32_t status;
 
-	say("mali: 1: mapping the PMU (%#lx), CMU_G3D (%#lx) and the GPU (%#lx); nothing is written in this step\n", PMU_PHYS,
-	    CMU_G3D_PHYS, MALI_PHYS);
+	say("mali: 1: mapping the PMU (%#lx), CMU_CMU (%#lx), CMU_G3D (%#lx) and the GPU (%#lx); nothing is written in "
+	    "this step\n", PMU_PHYS, CMU_CMU_PHYS, CMU_G3D_PHYS, MALI_PHYS);
 	pmu = ml_io_map(PMU_PHYS, PMU_SIZE);
-	cmu_g3d = 0;            /* B2L: the 9820's CMU_G3D is not mapped (no PLL work here) */
 	mali = ml_io_map(MALI_PHYS, MALI_SIZE);
-	if (pmu == 0 || mali == 0) {
+	if (!clock_regs_map() || pmu == 0 || mali == 0) {
 		say("mali: 1: cannot map them\n");
 		return false;
 	}
@@ -1122,11 +1172,8 @@ step_look(void)
 	status = rd(pmu, PMU_G3D_STATUS);
 	say("mali: 1: G3D configuration %#x, status %#x: the domain is %s\n", rd(pmu, PMU_G3D_CONFIGURATION), status,
 	    (status & G3D_ON) == G3D_ON ? "on" : (status & G3D_ON) == 0 ? "off" : "NEITHER ON NOR OFF");
-	say("mali: 1: reading CMU_G3D (outside the domain: it answers with the domain off)\n");
-	(void)pll_say("as found");
-	say("mali: 1: CMU_G3D +0x100 %#x (the G3D on %s), MUX_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSP %#x\n",
-	    rd(cmu_g3d, MUX_G3D_USER), (rd(cmu_g3d, MUX_G3D_USER) & MUX_SEL) ? "CMU's clock" : "the oscillator",
-	    rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSP));
+	say("mali: 1: reading CMU_CMU and CMU_G3D (outside the domain: they answer with the domain off), read only\n");
+	g3d_clocks_say("as found");
 	say("mali: 1: the GPU's own registers are not read before step 2 has raised its supply (S-Boot's 260 MHz at 644 mV "
 	    "hung the S9+'s SoC when its GPU was read and reset)\n");
 	if (mali_acpm && (acpm_ok = hakios_acpm_init(say))) {
@@ -1171,16 +1218,10 @@ step_dtzpc(void)
 		    "the call is not known to whoever answered it (SMCCC's NOT_SUPPORTED)" : "a refusal");
 		return false;
 	}
-	say("mali: 3: the bus dividers: MUX_CLK_G3D_BUSD = 0, DIV_CLK_G3D_BUSD = 0 (the PLL's rate), DIV_CLK_G3D_BUSP = 3 (a "
-	    "quarter of it); were %#x, %#x, %#x\n", rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSD),
+	say("mali: 3: the bus dividers are not written on the 9820; MUX_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSD %#x, "
+	    "DIV_CLK_G3D_BUSP %#x\n", rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSD),
 	    rd(cmu_g3d, DIV_CLK_G3D_BUSP));
-	wr(cmu_g3d, MUX_CLK_G3D_BUSD, 0);
-	wr(cmu_g3d, DIV_CLK_G3D_BUSD, 0);
-	wr(cmu_g3d, DIV_CLK_G3D_BUSP, 3);
-	if (!wait_for(cmu_g3d, DIV_CLK_G3D_BUSP, CLK_CON_BUSY, 0, MUX_BUSY_US)) {
-		say("mali: 3: DIV_CLK_G3D_BUSP still busy: %#x\n", rd(cmu_g3d, DIV_CLK_G3D_BUSP));
-		return false;
-	}
+	g3d_clocks_say("after-dtzpc");
 	return true;
 }
 
@@ -1322,6 +1363,7 @@ static bool
 step_serve(void)
 {
 	say("mali: 9: HakiosMali started: programs can draw with the GPU (Mesa's panfrost; drivers/gpu/hakios.mali.cpp)\n");
+	g3d_clocks_say("service-start");
 	reached = 9;                            /* (the user client asks hakios_mali_ready()) */
 	HakiosMaliStart();
 	return true;
@@ -1879,9 +1921,9 @@ static uint32_t sec_jobs;
 static uint32_t
 pll_mhz(void)
 {
-	uint32_t con0 = rd(cmu_g3d, PLL_CON0), m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
+	uint32_t con0 = rd(cmu_cmu, PLL_CON0), m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
 
-	if (!(con0 & MUX_SEL)) {
+	if ((con0 & (PLL_ENABLE | PLL_STABLE)) != (PLL_ENABLE | PLL_STABLE)) {
 		return (uint32_t)(PLL_FIN_KHZ / 1000);
 	}
 	return p != 0 ? (uint32_t)(PLL_FIN_KHZ * m / ((uint64_t)p << s) / 1000) : 0;
