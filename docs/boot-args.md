@@ -9,7 +9,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | Option | Read by the kernel in |
 |---|---|
 | `b2l_arm64e_compat=1` | `osfmk/arm64/b2l_arm64e_compat.c:216` |
-| `b2l_diag=1` | `bsd/kern/b2l_amfi.c:204`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
+| `b2l_diag=1` | `bsd/kern/b2l_amfi.c:212`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
 | `b2l_gpu_icons=1` | our Metal plug-in (gpu/metal/b2l_metal_plugin.m, through kern.bootargs) |
 | `b2l_native_cache=1` | `bsd/dev/b2l_ufs_disk.c:471`, `bsd/kern/b2l_native_cache.c:85` |
 | `b2l_pacga_pair=1` | `osfmk/arm64/b2l_arm64e_compat.c:231` |
@@ -66,7 +66,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_chip_id` | `iokit/Kernel/IOUserClient.cpp:2821`, `iokit/Kernel/arm/B2LPlatformExpert.cpp:130` |
 | `b2l_clcd_backlight` | `iokit/Kernel/arm/B2LFramebuffer.cpp:463` |
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
-| `b2l_diag` | `bsd/kern/b2l_amfi.c:204`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
+| `b2l_diag` | `bsd/kern/b2l_amfi.c:212`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
 | `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
 | `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:685` |
 | `b2l_ext_reset` | `bsd/kern/b2l_apps_layout.h:159` |
