@@ -46,6 +46,7 @@ b2l_sandbox_development_enabled(void)
 
 #include "b2l_sandbox_extensions.h"
 #include "b2l_mach_filter.h"
+#include "b2l_amfi.h"
 #include "sandbox_blastdoor.h"
 
 /* Bounded request 2 ("is this process sandboxed?") support for Messages' BlastDoor.
