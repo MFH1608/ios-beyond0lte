@@ -278,6 +278,7 @@ jobs:
           python3 tests/test_srctree_upstream.py
           python3 tests/test_apfs_tools.py
           python3 tests/test_memory_floor.py
+          python3 tests/test_work_interval_port.py
           B2L_EXTERNAL_MEMORY_MAP="$MU_WORK_TREE/Platforms/Samsung/beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.c" \
             python3 tests/test_memory_profile.py
 
