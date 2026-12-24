@@ -20,6 +20,7 @@ switch: the S10e remains on HFS+ until the APFS path is validated separately.
 | `arch/arm64/kernel/vm_bsd.c`: `hakios_vm_privileged()` | `kernel/overlay/bsd/vfs/b2l_apfs_support.c` | Added the one helper APFS `apfs_rw_pageout()` calls. It returns whether the current thread has `TH_OPT_VMPRIV`, matching the VM's pageout-predicate contract. |
 | `kernel/patches/0004-mach.patch`: `osfmk/kern/thread.c` `thread_runnable_and_run_self()` | `kernel/overlay/bsd/vfs/b2l_apfs_support.c` | Added the lock-statistics helper `apfs_vnops.c` calls (runnable/on-CPU time from `runnable_timer` and `recount_current_thread_time_mach()`), keeping it in the APFS bridge instead of patching `thread.c`. |
 | `fs/ramfs`, `board/apfs_check.c`, `mdevgetkernelrange`, `root_apfs=`/`var_apfs=` | Not imported | Only needed by HakiOS's RAM-disk/root layout and diagnostics. The APFS driver does not reference them; the `apfs_root_c`/`apfs_root_v` boot args still exist in `apfs_mountroot()` but that path is not wired as the root mount here. |
+| `tools/apfs/**` | `tools/apfs/**` | Imported host tools/tests, adapted from HakiOS `userland/` paths to this repository (`fs/apfs` source, `build/apfs` output). HakiOS phone/QEMU benchmark scripts are not imported. |
 
 ## Deliberately not wired yet
 
@@ -30,6 +31,16 @@ switch: the S10e remains on HFS+ until the APFS path is validated separately.
 - Root switching, native installer migration, and APFS-specific boot-arg
   registration (`root_apfs=`, `var_apfs=`).
 - `fs/ramfs` and the HakiOS `apfs_check` tool.
+
+## Host validation tools
+
+`tools/apfs/` builds the kernel APFS reader/writer as host programs from `fs/apfs`:
+
+- `tools/apfs/build-tool.sh [OUT]` builds `apfs-tool` (`info`, `ls`, `stat`, `cat`, `census`, `lookups`, `write`, `store`, `cfrace`) in `build/apfs/apfs-tool` by default.
+- `tools/apfs/run-tests.sh [IMAGE]` checks `apfs_format.h` offsets, sparse-stream handling and `stream_fetch`, then compares the C reader with `apfs.py` on an image (reference checks against `darwin165/` are skipped when absent).
+- `tools/apfs/mkapfs.py -o IMAGE VOL=DIR` creates test images; `tools/apfs/check-image.py`/`check-image.sh` verify them against the kernel reader and optional `apfsck` (clone/build only when that script is run).
+- `tools/apfs/build-wtest.sh` and `write-tests.sh` exercise the in-place write path; `write-tests.sh` and `check-image.sh` need `apfsprogs`/`apfsck` and can also use `7z`.
+- The reference data under `darwin165/` and the HakiOS `userland/` layout are not part of this repository.
 
 ## Validation checklist
 

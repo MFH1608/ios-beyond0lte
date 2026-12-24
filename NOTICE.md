@@ -18,6 +18,7 @@ Décision D5 (`docs/adr/0001-decisions-refactor.md`). Les textes complets sont d
 | `gpu/mesa/air/` | traducteur AIR→NIR « Darwin on redwood contributors » (Scion/HakiOS) | MIT (en-têtes) |
 | `gpu/mesa/hakios-drm/` | HakiOS | à confirmer (aucun en-tête) |
 | `gpu/metal/` (parties hakios-metal) | https://github.com/oosexgang/hakios-metal | MIT (`gpu/metal/LICENSE.hakios-metal`) |
+| `tools/apfs/` | HakiOS `oosexgang/hakios-xnu-kernel` (`common`, tools are MIT per its `NOTICE.md`) | MIT |
 | `boot/firmware/mu*/patches/` | Mu-Silicium, Mu_Basecore | BSD-2-Clause-Patent |
 | images BMP de `boot/firmware/` | logo HakiOS | à confirmer |
 
