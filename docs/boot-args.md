@@ -68,7 +68,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
 | `b2l_diag` | `bsd/kern/b2l_amfi.c:212`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
 | `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
-| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:685` |
+| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:807` |
 | `b2l_ext_reset` | `bsd/kern/b2l_apps_layout.h:159` |
 | `b2l_fair_ms` | `iokit/Kernel/arm/B2LMaliService.cpp:495` |
 | `b2l_fb_fastscale` | `iokit/Kernel/arm/B2LFramebuffer.cpp:331` |
