@@ -9,6 +9,7 @@ platform.patch    pexpert/ osfmk/arm/arm_init.c osfmk/arm64/start.s osfmk/arm64/
                   osfmk/kern/exclaves.c osfmk/console/ osfmk/prng/ iokit/KernelConfigTables.cpp
 
 scheduler.patch   osfmk/kern/sched_*
+work_interval.patch bsd/kern/sys_work_interval.c osfmk/kern/work_interval.c osfmk/kern/work_interval.h
 
 memory.patch      osfmk/arm/pmap/ osfmk/arm/caches.c osfmk/arm64/arm_vm_init.c osfmk/arm64/caches_asm.s
                   osfmk/mach/arm/vm_param.h osfmk/kern/zalloc.c osfmk/kern/thread.c osfmk/vm/vm_kern.c
