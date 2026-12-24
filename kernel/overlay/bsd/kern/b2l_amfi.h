@@ -31,6 +31,7 @@ bool b2l_ent_copy_der(const void *, void **, size_t *);
 void b2l_ent_retain(void *);
 void b2l_ent_release(void *);
 bool b2l_ent_platform(const void *);
+bool b2l_amfi_proc_ent_bool(struct proc *, const char *);
 bool b2l_ent_bool(const void *, const char *);
 bool b2l_ent_string(const void *, const char *, const char *);
 void *b2l_ent_copy_object(const void *, const char *);

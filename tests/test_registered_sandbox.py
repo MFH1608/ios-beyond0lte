@@ -30,8 +30,50 @@ body=r'''
 #define ARM64_BOARD_CONFIG_B2L 1
 #define CONFIG_MACF 1
 #define ENOPOLICY 103
+#define PRIV_PROC_UUID_POLICY 1001
+#define PRIV_GLOBAL_PROC_INFO 1002
+#define PRIV_SYSTEM_OVERRIDE 1003
+#define PRIV_HW_DEBUG_DATA 1004
+#define PRIV_SELECTIVE_FORCED_IDLE 1005
+#define PRIV_DARKBOOT 1007
 #define PRIV_WORK_INTERVAL 1008
+#define PRIV_AUDIO_LATENCY 1010
+#define PRIV_KTRACE_BACKGROUND 1011
+#define PRIV_SETPRIORITY_DARWIN_ROLE 1012
+#define PRIV_PACKAGE_EXTENSIONS 1013
+#define PRIV_TRIM_ACTIVE_FILE 1014
+#define PRIV_PROC_CPUMON_OVERRIDE 1015
+#define PRIV_VM_PRESSURE 6000
+#define PRIV_VM_JETSAM 6001
+#define PRIV_NET_PRIVILEGED_TRAFFIC_CLASS 10000
+#define PRIV_NET_PRIVILEGED_SOCKET_DELEGATE 10001
+#define PRIV_NET_INTERFACE_CONTROL 10002
+#define PRIV_NET_PRIVILEGED_NETWORK_STATISTICS 10003
+#define PRIV_NET_PRIVILEGED_NECP_POLICIES 10004
+#define PRIV_NET_RESTRICTED_AWDL 10005
+#define PRIV_NET_QOSMARKING_POLICY_OVERRIDE 10007
+#define PRIV_NET_RESTRICTED_MULTIPATH_EXTENDED 10010
+#define PRIV_NET_RESTRICTED_ROUTE_NC_READ 10011
+#define PRIV_NET_VALIDATED_RESOLVER 10014
+#define PRIV_NET_CUSTOM_PROTOCOL 10015
+#define PRIV_NET_PRIVILEGED_NECP_DROP_ALL_BYPASS 10016
+#define PRIV_NET_PRIVILEGED_IPSEC_WAKE_PACKET 10017
+#define PRIV_NETINET_RESERVEDPORT 11000
+#define PRIV_NETINET_TCP_KA_OFFLOAD 11001
 #define PRIV_SKYWALK_REGISTER_USER_PIPE 12000
+#define PRIV_SKYWALK_REGISTER_KERNEL_PIPE 12001
+#define PRIV_SKYWALK_REGISTER_NET_IF 12002
+#define PRIV_SKYWALK_REGISTER_FLOW_SWITCH 12003
+#define PRIV_SKYWALK_OBSERVE_ALL 12010
+#define PRIV_SKYWALK_OBSERVE_STATS 12011
+#define PRIV_VFS_OPEN_BY_ID 14000
+#define PRIV_VFS_MOVE_DATA_EXTENTS 14001
+#define PRIV_VFS_SNAPSHOT 14002
+#define PRIV_VFS_DATALESS_RESOLVER 14004
+#define PRIV_VFS_SETSIZE 14006
+#define MAXCOMLEN 16
+#define PROC_NULL ((proc_t)0)
+#define TUNABLE(type,name,arg,value) type name = (value)
 #define PRIVCHECK_DEFAULT_UNPRIVILEGED_FLAG 1
 #define MAC_MAX_POLICY_NAME 64
 #define AUDIT_ARG(...) ((void)0)
@@ -42,8 +84,22 @@ body=r'''
 #define os_atomic_xchg(p,v,m) atomic_exchange_explicit((p),(v),memory_order_##m)
 typedef unsigned u_int,mac_policy_handle_t;
 typedef uint64_t user_addr_t,user64_addr_t;
+typedef int pid_t;
 struct proc {bool is64;};typedef struct proc *proc_t;
 struct cred {unsigned uid;};typedef struct cred *kauth_cred_t;
+#include "sandbox_blastdoor.h"
+static struct proc target_process={true},*current_process;
+static char target_name[64];
+static int target_pidversion,proc_find_pid;
+static kauth_cred_t current_cred;
+static const char *allowed_entitlement;
+static proc_t proc_find(pid_t pid){return pid==proc_find_pid?&target_process:PROC_NULL;}
+static void proc_rele(proc_t p){(void)p;}
+static int proc_pidversion(proc_t p){(void)p;return target_pidversion;}
+static void proc_name(int pid,char *buf,int size){if(pid==proc_find_pid)snprintf(buf,(size_t)size,"%s",target_name);else buf[0]=0;}
+static proc_t current_proc(void){return current_process;}
+static kauth_cred_t kauth_cred_get(void){return current_cred;}
+static bool b2l_amfi_proc_ent_bool(proc_t p,const char *entitlement){return p==current_process&&allowed_entitlement&&!strcmp(allowed_entitlement,entitlement);}
 struct mac_policy_ops {int (*mpo_policy_syscall)(struct proc *,int,user_addr_t);int(*mpo_priv_grant)(kauth_cred_t,int);void(*mpo_proc_notify_exit)(proc_t);};
 struct mac_policy_conf {const char *mpc_name,*mpc_fullname;const struct mac_policy_ops *mpc_ops;};
 struct __mac_syscall_args {user_addr_t policy;int call;user_addr_t arg;};
@@ -93,7 +149,9 @@ static void reset(void){
  memset(&mac_policy_list,0,sizeof(mac_policy_list));compat=true;enforcement=dynamic=false;process.is64=true;
  registrations=unbusy_calls=0;registration_error=dispatch_check_error=priv_restrict_error=0;
  b2l_sandbox_registered=false;atomic_store(&b2l_sandbox_seen[0],0);atomic_store(&b2l_sandbox_seen[1],0);atomic_store(&b2l_sandbox_other_seen,0);
- atomic_store(&b2l_sandbox_priv_seen,0);atomic_store(&b2l_sandbox_other_priv_seen,0);atomic_store(&log_lines,0);memory_setup();
+ atomic_store(&b2l_sandbox_priv_seen,0);atomic_store(&b2l_sandbox_other_priv_seen,0);atomic_store(&log_lines,0);
+ b2l_sandbox_blastdoor=1;b2l_sandbox_entitlement_privs=1;proc_find_pid=0;target_pidversion=0;target_name[0]=0;
+ current_process=&process;current_cred=NULL;allowed_entitlement=NULL;memory_setup();
 }
 static uint64_t get(unsigned a){uint64_t v;memcpy(&v,memory+a,8);return v;}
 static int syscall(void){return __mac_syscall(&process,&args,NULL);}
@@ -142,6 +200,65 @@ static void test_privilege_composition(void){
  assert(priv_check_cred(&regular,1009,0)==EPERM);
  b2l_btd_dyld_pid=self_pid+1;assert(priv_check_cred(&regular,PRIV_SKYWALK_REGISTER_USER_PIPE,0)==EPERM);b2l_btd_dyld_pid=-1;
 }
+static void check_args(uint64_t result,int64_t pid,uint64_t operation,uint64_t flags,uint64_t pidversion){
+ uint64_t f[7]={result,(uint64_t)pid,operation,0,0,flags,pidversion};memcpy(memory+0x1300,f,sizeof(f));
+}
+static void test_blastdoor_request2(void){
+ reset();b2l_sandbox_register();
+ proc_find_pid=412;strcpy(target_name,"MessagesBlastDoorService");target_pidversion=7;
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0,0,0);
+ assert(!syscall()&&get(0x2000)==1);
+ /* Only the named service is sandboxed; everything else keeps the old 0/unwritten answer. */
+ reset();b2l_sandbox_register();proc_find_pid=412;strcpy(target_name,"imagent");
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0,0,0);
+ assert(!syscall()&&get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa));
+ reset();b2l_sandbox_register();proc_find_pid=412;strcpy(target_name,"MessagesBlastDoorService");
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0x1c0004000ULL,0,0);
+ assert(!syscall()&&get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa));
+ /* Kill switch restores the old behavior. */
+ reset();b2l_sandbox_register();proc_find_pid=412;strcpy(target_name,"MessagesBlastDoorService");
+ b2l_sandbox_blastdoor=0;memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0,0,0);
+ assert(!syscall()&&get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa));
+ /* Missing/bad pid, result and audit-token pidversion leave the output untouched. */
+ reset();b2l_sandbox_register();proc_find_pid=412;strcpy(target_name,"MessagesBlastDoorService");target_pidversion=7;
+ for(int case_no=0;case_no<4;case_no++){
+  memory_setup();args.call=2;args.arg=0x1300;bool token=false;
+  if(case_no==0)check_args(0,412,0,0,0);
+  else if(case_no==1)check_args(0x2000,0,0,0,0);
+  else if(case_no==2)check_args(0x2000,412,0,0x40000000ULL,8);
+  else {check_args(0x2000,412,0,0x40000000ULL,7);token=true;}
+  assert(!syscall()&&(token?get(0x2000)==1:get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa)));
+ }
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,413,0,0,0);
+ assert(!syscall()&&get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa));
+ memory_setup();args.call=2;args.arg=1;assert(syscall()==EFAULT);
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0,0,0);fail_copyout=1;
+ assert(syscall()==EFAULT&&get(0x2000)==UINT64_C(0xaaaaaaaaaaaaaaaa));
+ /* Gate still wins before request 2.ts */
+ memory_setup();args.call=2;args.arg=0x1300;check_args(0x2000,412,0,0,0);compat=false;
+ assert(syscall()==ENOPOLICY);compat=true;
+}
+static void test_entitlement_privileges(void){
+ reset();b2l_sandbox_register();struct cred regular={501};
+ current_cred=&regular;current_process=&process;
+ allowed_entitlement="vm-pressure-level";
+ assert(!priv_check_cred(&regular,PRIV_VM_PRESSURE,0));
+ assert(priv_check_cred(&regular,PRIV_VM_JETSAM,0)==EPERM);
+ /* Only the caller's own credential gets the process entitlement lookup. */
+ struct cred other={502};
+ assert(priv_check_cred(&other,PRIV_VM_PRESSURE,0)==EPERM);
+ /* privs=0 disables the table, but PRIV_WORK_INTERVAL stays. */
+ b2l_sandbox_entitlement_privs=0;
+ assert(priv_check_cred(&regular,PRIV_VM_PRESSURE,0)==EPERM);
+ assert(!priv_check_cred(&regular,PRIV_WORK_INTERVAL,0));
+ b2l_sandbox_entitlement_privs=1;
+ /* Development gate blocks entitlement grants too. */
+ enforcement=true;assert(priv_check_cred(&regular,PRIV_VM_PRESSURE,0)==EPERM);enforcement=false;
+ /* bluetoothd Skywalk path remains independent of privs. */
+ b2l_sandbox_entitlement_privs=0;b2l_btd_dyld_pid=self_pid;
+ assert(!priv_check_cred(&regular,PRIV_SKYWALK_REGISTER_USER_PIPE,0));
+ b2l_btd_dyld_pid=-1;b2l_sandbox_entitlement_privs=1;allowed_entitlement=NULL;current_cred=NULL;
+}
 static void *concurrent(void *arg){(void)arg;for(unsigned i=0;i<5000;i++){assert(!b2l_sandbox_syscall(&process,33,0));assert(!b2l_sandbox_priv_grant(NULL,1008));}return NULL;}
 static void test_bounded_atomic_logs(void){
  reset();b2l_sandbox_register();atomic_store(&log_lines,0);pthread_t threads[16];
@@ -152,10 +269,10 @@ static void test_bounded_atomic_logs(void){
  for(int priv=-100;priv<2000;priv++)b2l_sandbox_priv_grant(NULL,priv);
  assert(atomic_load(&log_lines)==129+65);
 }
-int main(void){test_registration_and_gates();test_operations_and_copyio();test_privilege_composition();test_bounded_atomic_logs();puts("Registered Sandbox: actual source+MAC dispatch+privilege composition, copyio failures, real-policy precedence, gates and concurrent bounded logging passed");return 0;}
+int main(void){(void)copyins;test_registration_and_gates();test_operations_and_copyio();test_blastdoor_request2();test_entitlement_privileges();test_privilege_composition();test_bounded_atomic_logs();puts("Registered Sandbox: actual source+MAC dispatch+privilege composition, BlastDoor request 2, copyio failures, real-policy precedence, gates and concurrent bounded logging passed");return 0;}
 '''
 with tempfile.TemporaryDirectory(prefix='b2l-registered-sandbox-') as td:
  d=pathlib.Path(td);(d/'test.c').write_text(body)
  compiler=os.getenv('CLANG') or shutil.which('clang');assert compiler,'clang required'
- subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-g','-pthread','-fsanitize=address,undefined','-fno-omit-frame-pointer',str(d/'test.c'),'-o',str(d/'test')],check=True)
+ subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-g','-pthread','-fsanitize=address,undefined','-fno-omit-frame-pointer','-I',str(a.overlay/'bsd/kern'),str(d/'test.c'),'-o',str(d/'test')],check=True)
  subprocess.run([str(d/'test')],check=True)

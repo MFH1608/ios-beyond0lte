@@ -4,6 +4,7 @@
  * production profile enforcement or container paths. Private development
  * extension capabilities have separate bounded lifetime bookkeeping. */
 #if defined(ARM64_BOARD_CONFIG_B2L) && CONFIG_MACF
+#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
@@ -23,6 +24,7 @@
 #include <os/atomic_private.h>
 #include <os/refcnt.h>
 #include <kern/kalloc.h>
+#include <kern/startup.h>
 #include <kern/mach_filter.h>
 #include <arm64/b2l_arm64e_compat.h>
 #include <arm64/b2l_diag.h>
@@ -44,6 +46,46 @@ b2l_sandbox_development_enabled(void)
 
 #include "b2l_sandbox_extensions.h"
 #include "b2l_mach_filter.h"
+#include "sandbox_blastdoor.h"
+
+/* Bounded request 2 ("is this process sandboxed?") support for Messages' BlastDoor.
+ * Only the named service is answered yes; other processes keep the original
+ * unconfined 0 answer without writing. sandbox_blastdoor=0 restores that. */
+#define B2L_SANDBOX_SYSCALL_CHECK 2
+#define B2L_SANDBOX_CHECK_BY_TOKEN 0x40000000ull
+static TUNABLE(uint32_t, b2l_sandbox_blastdoor, "sandbox_blastdoor", 1);
+
+static int
+b2l_sandbox_check(user_addr_t argument)
+{
+    struct {
+        user_addr_t result;
+        int64_t     pid;
+        user_addr_t operation;
+        uint64_t    filter_type;
+        uint64_t    filter;
+        uint64_t    flags;
+        uint64_t    pidversion;
+    } args;
+    int error = copyin(argument, &args, sizeof(args));
+    if (error || !b2l_sandbox_blastdoor || args.operation != 0) return error;
+    if (args.result == 0 || args.pid <= 0 || args.pid > 0x7fffffffLL) return 0;
+    proc_t target = proc_find((int)args.pid);
+    if (target == PROC_NULL) return 0;
+    if ((args.flags & B2L_SANDBOX_CHECK_BY_TOKEN) &&
+        (uint32_t)proc_pidversion(target) != (uint32_t)args.pidversion) {
+        proc_rele(target);
+        return 0;
+    }
+    char name[2 * MAXCOMLEN + 1];
+    proc_name((int)args.pid, name, sizeof(name));
+    const struct sandbox_check_args named = { (uint64_t)args.result, (uint64_t)args.pid, 0 };
+    bool sandboxed = sandbox_blastdoor_sandboxed(&named, name, b2l_sandbox_blastdoor) != 0;
+    proc_rele(target);
+    if (!sandboxed) return 0;
+    const uint64_t one = 1;
+    return copyout(&one, args.result, sizeof(one));
+}
 
 /* At most129 operation and65 privilege lines per boot, regardless of callers.
  * Only numeric API identifiers are logged; no task names, IDs or user data. */
@@ -92,6 +134,8 @@ b2l_sandbox_syscall(struct proc *process, int operation, user_addr_t argument)
     }
     b2l_sandbox_log_operation(operation);
     switch (operation) {
+    case B2L_SANDBOX_SYSCALL_CHECK:
+        return b2l_sandbox_check(argument);
     case 4: /* container-path query: no fabricated path */
         return ENOENT;
     case 5: case 6: case 7: case 0x50:
@@ -106,8 +150,72 @@ b2l_sandbox_syscall(struct proc *process, int operation, user_addr_t argument)
 
 static _Atomic uint32_t b2l_sandbox_upipe_seen;
 
+/* Entitlement-backed privileges, matching the real Sandbox's pairing. The
+ * caller's own credential is required so another credential's entitlements
+ * are never consulted. privs=0 disables the table (development kill switch);
+ * PRIV_WORK_INTERVAL and bluetoothd's verified Skywalk pipe path stay. */
+static const struct {
+    int priv;
+    const char *entitlement;
+} b2l_sandbox_privileges[] = {
+    { PRIV_PROC_UUID_POLICY, "com.apple.private.kernel.uuid-policy" },
+    { PRIV_GLOBAL_PROC_INFO, "com.apple.private.kernel.global-proc-info" },
+    { PRIV_SYSTEM_OVERRIDE, "com.apple.private.kernel.system-override" },
+    { PRIV_HW_DEBUG_DATA, "com.apple.private.kernel.hw-debug-data" },
+    { PRIV_SELECTIVE_FORCED_IDLE, "com.apple.private.kernel.selective-forced-idle" },
+    { PRIV_DARKBOOT, "com.apple.private.kernel.darkboot" },
+    { PRIV_AUDIO_LATENCY, "com.apple.private.kernel.audio_latency" },
+    { PRIV_KTRACE_BACKGROUND, "com.apple.private.kernel.ktrace-background" },
+    { PRIV_SETPRIORITY_DARWIN_ROLE, "com.apple.private.kernel.setpriority-darwin-role" },
+    { PRIV_PACKAGE_EXTENSIONS, "com.apple.private.kernel.set-package-extensions" },
+    { PRIV_TRIM_ACTIVE_FILE, "com.apple.private.apfs.trim-active-file" },
+    { PRIV_PROC_CPUMON_OVERRIDE, "com.apple.private.kernel.override-cpumon" },
+    { PRIV_VM_PRESSURE, "vm-pressure-level" },
+    { PRIV_VM_JETSAM, "com.apple.private.kernel.jetsam" },
+    { PRIV_NET_PRIVILEGED_TRAFFIC_CLASS, "com.apple.private.network.privileged-traffic-class" },
+    { PRIV_NET_PRIVILEGED_SOCKET_DELEGATE, "com.apple.private.network.socket-delegate" },
+    { PRIV_NET_INTERFACE_CONTROL, "com.apple.private.network.interface-control" },
+    { PRIV_NET_PRIVILEGED_NETWORK_STATISTICS, "com.apple.private.network.statistics" },
+    { PRIV_NET_PRIVILEGED_NECP_POLICIES, "com.apple.private.necp.policies" },
+    { PRIV_NET_RESTRICTED_AWDL, "com.apple.private.network.awdl.restricted" },
+    { PRIV_NET_QOSMARKING_POLICY_OVERRIDE, "com.apple.private.network.qos-marking-policy-override" },
+    { PRIV_NET_RESTRICTED_MULTIPATH_EXTENDED, "com.apple.developer.networking.multipath_extended" },
+    { PRIV_NET_RESTRICTED_ROUTE_NC_READ, "com.apple.developer.networking.route_nc_read" },
+    { PRIV_NET_VALIDATED_RESOLVER, "com.apple.private.validated-resolver" },
+    { PRIV_NET_CUSTOM_PROTOCOL, "com.apple.developer.networking.custom-protocol" },
+    { PRIV_NET_PRIVILEGED_NECP_DROP_ALL_BYPASS, "com.apple.private.necp.drop_all_bypass" },
+    { PRIV_NET_PRIVILEGED_IPSEC_WAKE_PACKET, "com.apple.private.network.ipsec-wake-packet" },
+    { PRIV_NETINET_RESERVEDPORT, "com.apple.private.network.reserved-port" },
+    { PRIV_NETINET_TCP_KA_OFFLOAD, "com.apple.developer.networking.tcp_ka_offload" },
+    { PRIV_SKYWALK_REGISTER_USER_PIPE, "com.apple.private.skywalk.register-user-pipe" },
+    { PRIV_SKYWALK_REGISTER_KERNEL_PIPE, "com.apple.private.skywalk.register-kernel-pipe" },
+    { PRIV_SKYWALK_REGISTER_NET_IF, "com.apple.private.skywalk.register-net-if" },
+    { PRIV_SKYWALK_REGISTER_FLOW_SWITCH, "com.apple.private.skywalk.register-flow-switch" },
+    { PRIV_SKYWALK_OBSERVE_ALL, "com.apple.private.skywalk.observe-all" },
+    { PRIV_SKYWALK_OBSERVE_STATS, "com.apple.private.skywalk.observe-stats" },
+    { PRIV_VFS_OPEN_BY_ID, "com.apple.private.vfs.open-by-id" },
+    { PRIV_VFS_MOVE_DATA_EXTENTS, "com.apple.private.vfs.move-data-extents" },
+    { PRIV_VFS_SNAPSHOT, "com.apple.private.vfs.snapshot" },
+    { PRIV_VFS_DATALESS_RESOLVER, "com.apple.private.vfs.dataless-resolver" },
+    { PRIV_VFS_SETSIZE, "com.apple.private.vfs.setsize" },
+};
+static TUNABLE(uint32_t, b2l_sandbox_entitlement_privs, "privs", 1);
+
+static void
+b2l_sandbox_log_privilege(int privilege, bool granted)
+{
+    if (privilege >= 1000 && privilege < 1064) {
+        uint64_t bit = UINT64_C(1) << ((unsigned)privilege - 1000u);
+        if (!(os_atomic_or_orig(&b2l_sandbox_priv_seen, bit, relaxed) & bit)) {
+            printf("B2L Sandbox: privilege %d %s\n", privilege, granted ? "granted" : "not granted");
+        }
+    } else if (!os_atomic_xchg(&b2l_sandbox_other_priv_seen, 1u, relaxed)) {
+        printf("B2L Sandbox: other privilege %s\n", granted ? "granted" : "not granted");
+    }
+}
+
 static int
-b2l_sandbox_priv_grant(kauth_cred_t credential __unused, int privilege)
+b2l_sandbox_priv_grant(kauth_cred_t credential, int privilege)
 {
     if (!b2l_sandbox_development_enabled()) return EPERM;
     /* B1L-0282: bluetoothd's A2DP audio goes through a Skywalk user pipe; it holds
@@ -122,16 +230,21 @@ b2l_sandbox_priv_grant(kauth_cred_t credential __unused, int privilege)
         }
         return 0;
     }
-    if (privilege >= 1000 && privilege < 1064) {
-        uint64_t bit = UINT64_C(1) << ((unsigned)privilege - 1000u);
-        if (!(os_atomic_or_orig(&b2l_sandbox_priv_seen, bit, relaxed) & bit)) {
-            printf("B2L Sandbox: privilege %d %s\n", privilege,
-                privilege == PRIV_WORK_INTERVAL ? "granted" : "not granted");
+    bool granted = privilege == PRIV_WORK_INTERVAL;
+    if (!granted && b2l_sandbox_entitlement_privs && credential != NULL &&
+        credential == kauth_cred_get()) {
+        proc_t process = current_proc();
+        for (unsigned i = 0; i < sizeof(b2l_sandbox_privileges) / sizeof(b2l_sandbox_privileges[0]); i++) {
+            if (b2l_sandbox_privileges[i].priv == privilege) {
+                if (b2l_amfi_proc_ent_bool(process, b2l_sandbox_privileges[i].entitlement)) {
+                    granted = true;
+                }
+                break;
+            }
         }
-    } else if (!os_atomic_xchg(&b2l_sandbox_other_priv_seen, 1u, relaxed)) {
-        printf("B2L Sandbox: other privilege not granted\n");
     }
-    return privilege == PRIV_WORK_INTERVAL ? 0 : EPERM;
+    b2l_sandbox_log_privilege(privilege, granted);
+    return granted ? 0 : EPERM;
 }
 
 static const struct mac_policy_ops b2l_sandbox_ops = {
