@@ -42,9 +42,10 @@ python3 "$HERE/test_sparse.py" || fail=1
 echo
 
 echo "== 1c. the C that reads file contents without the lock, on made-up runs (holes, ends inside blocks)"
+apfs_openssl_flags
 if cc -std=c11 -O2 -w -I"$HERE/host-shim" -c -o "$TMP/deflate.o" "$HDR_DIR/apfs_deflate.c" &&
 	cc -std=c11 -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
-	-I"$HDR_DIR" -o "$TMP/test_fetch" "$HERE/test_fetch.c" "$HDR_DIR/apfs_zbitmap.c" "$TMP/deflate.o" -lz -lcrypto -pthread; then
+	-I"$HDR_DIR" $OPENSSL_CFLAGS -o "$TMP/test_fetch" "$HERE/test_fetch.c" "$HDR_DIR/apfs_zbitmap.c" "$TMP/deflate.o" -lz $OPENSSL_LIBS -pthread; then
 	"$TMP/test_fetch" || fail=1
 else
 	echo "   would not build"

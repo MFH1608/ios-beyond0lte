@@ -15,3 +15,24 @@ apfs_src_find() {
 	echo "apfs-src.sh: apfs_lib.c is not in fs/apfs or an assembled xnu tree" >&2
 	return 1
 }
+
+# Set OPENSSL_CFLAGS and OPENSSL_LIBS for host tools that include <openssl/sha.h>.
+# On macOS, Homebrew's openssl@3 is keg-only, so its include/lib directories are not on
+# the compiler's default search path.
+apfs_openssl_flags() {
+	OPENSSL_CFLAGS=""
+	OPENSSL_LIBS="-lcrypto"
+	if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libcrypto 2>/dev/null; then
+		OPENSSL_CFLAGS=$(pkg-config --cflags libcrypto)
+		OPENSSL_LIBS=$(pkg-config --libs libcrypto)
+	elif command -v brew >/dev/null 2>&1; then
+		for formula in openssl@3 openssl; do
+			prefix=$(brew --prefix "$formula" 2>/dev/null) || continue
+			if [ -f "$prefix/include/openssl/sha.h" ]; then
+				OPENSSL_CFLAGS="-I$prefix/include"
+				OPENSSL_LIBS="-L$prefix/lib -lcrypto"
+				break
+			fi
+		done
+	fi
+}
