@@ -30,6 +30,7 @@ extern "C" int get_preemption_level(void);
 #include "B2LUsb.h"     /* B1L-0374: USB device side, read-only probe */
 extern "C" void hakios_mali_init(void);   /* bsd/dev/b2l_mali_core.c (G3) */
 extern "C" void hakios_mali_clock_report(const char *when);   /* read-only 9820 CMU_CMU/CMU_G3D clock tree */
+extern "C" int hakios_mali_devfreq_sample(uint64_t *busy_ns, uint64_t *total_ns);   /* panfrost_devfreq utilization */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 #include "b2l_cpu_topology.h"
@@ -482,6 +483,71 @@ static int b2l_acpm_send_rate(struct b2l_acpm *a, uint32_t idx, uint32_t khz)
     return b2l_acpm_xfer(a, cmd);
 }
 
+/* GPU DVFS/OPP: port of mainline drivers/gpu/drm/panfrost/panfrost_devfreq.c: OPP table from the ACPM G3D fvmap
+ * (index 10, 156..702 MHz), simple_ondemand (35% up, 10% down differential, 16 ms poll) and MIF scaling
+ * (index 0: <=200 MHz -> 845 MHz, <=433 MHz -> 1539 MHz, else 2093 MHz). All requests go through the one ACPM
+ * channel from the thermal thread, so no other locking is needed. */
+static struct b2l_acpm_table b2l_gpu_opp, b2l_gpu_mif_opp;
+static uint32_t b2l_gpu_dyn, b2l_gpu_mif_on;
+static uint32_t b2l_gpu_max_khz = 650000, b2l_gpu_min_khz = 156000;   /* B1L-0110: 650 MHz default max; b2l_gpu_max_khz=702000 unlocks 702 */
+static uint32_t b2l_gpu_up_pct = 35, b2l_gpu_down_pct = 10, b2l_gpu_poll_ms = 16;
+static uint32_t b2l_gpu_fastest, b2l_gpu_slowest, b2l_gpu_cap, b2l_gpu_level = 0xffffffffu, b2l_gpu_khz;
+static uint32_t b2l_gpu_mif_rate, b2l_gpu_ups, b2l_gpu_downs, b2l_gpu_mif_switches, b2l_gpu_errors;
+
+static uint32_t b2l_acpm_mif_pick(const struct b2l_acpm_table *t, uint32_t want_khz)
+{
+    for (uint32_t i = 0; i < t->count; i++) if (t->rate[i] == want_khz) return want_khz;
+    for (uint32_t i = 0; i < t->count; i++) if (t->rate[i] < want_khz) return t->rate[i]; /* floor when absent */
+    return t->count ? t->rate[t->count - 1] : 0;
+}
+
+static int b2l_gpu_set_rate(struct b2l_acpm *a, uint32_t level, bool force)
+{
+    if (!b2l_gpu_dyn || level >= b2l_gpu_opp.count) return -1;
+    uint32_t khz = b2l_gpu_opp.rate[level];
+    if (!force && level == b2l_gpu_level && khz == b2l_gpu_khz) return 0;
+    int e = b2l_acpm_send_rate(a, 10, khz);
+    if (e) { b2l_gpu_errors++; return e; }
+    b2l_gpu_level = level;
+    b2l_gpu_khz = khz;
+    if (b2l_gpu_mif_on && b2l_gpu_mif_opp.count) {
+        uint32_t mif = b2l_acpm_mif_pick(&b2l_gpu_mif_opp, b2l_gpu_mif_khz(khz));
+        if (mif && mif != b2l_gpu_mif_rate) {
+            int me = b2l_acpm_send_rate(a, 0, mif);
+            if (!me) {
+                b2l_gpu_mif_rate = mif;
+                b2l_gpu_mif_switches++;
+            } else if (b2l_gpu_errors++ < 8) {
+                b2l_early_trace("B2L GPU DVFS: MIF %u kHz ret %d\n", mif, me);
+            }
+        }
+    }
+    return 0;
+}
+
+/* mainline panfrost_devfreq_get_dev_status() + devfreq_simple_ondemand_func() + target(). */
+static void b2l_gpu_devfreq_step(struct b2l_acpm *a)
+{
+    uint64_t busy_ns = 0, total_ns = 0;
+    if (!b2l_gpu_dyn || !hakios_mali_devfreq_sample(&busy_ns, &total_ns)) return;
+    uint32_t fast = b2l_gpu_cap;
+    if (fast < b2l_gpu_fastest) fast = b2l_gpu_fastest;
+    if (fast > b2l_gpu_slowest) fast = b2l_gpu_slowest;
+    uint32_t old_level = b2l_gpu_level, cur = old_level < b2l_gpu_opp.count ? b2l_gpu_opp.rate[old_level] : 0;
+    uint32_t want = b2l_gpu_ondemand_khz(busy_ns, total_ns, cur, b2l_gpu_up_pct, b2l_gpu_down_pct);
+    uint32_t level = b2l_gpu_opp_index(b2l_gpu_opp.rate, b2l_gpu_opp.count, fast, b2l_gpu_slowest, want);
+    if (level == old_level) return;
+    int e = b2l_gpu_set_rate(a, level, false);
+    if (e) {
+        if (b2l_gpu_errors <= 8) b2l_early_trace("B2L GPU DVFS: %u kHz ret %d\n", b2l_gpu_opp.rate[level], e);
+        return;
+    }
+    if (level < old_level || old_level == 0xffffffffu) b2l_gpu_ups++; else b2l_gpu_downs++;
+    if (b2l_gpu_ups + b2l_gpu_downs <= 8)
+        b2l_early_trace("B2L GPU DVFS: %u -> %u kHz (busy %llu/%llu ns)\n", cur, b2l_gpu_khz, busy_ns, total_ns);
+}
+
+
 /* ---- T1 (B1L-0028): CPU thermal throttle. See B2LThermal.h. ----
  * Each second: read the TMU zones (max of each zone's sensors), and per
  * cluster move one fvmap level slower at >= hi, back one level at <= lo (never
@@ -555,6 +621,13 @@ static void b2l_cluster_busy(uint32_t busy_pm[3])
     }
 }
 
+static uint64_t b2l_uptime_ns(void)
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
 static void b2l_thermal_thread(void *, wait_result_t)
 {
     static const uint32_t idx[4] = { 2, 3, 4, 10 };
@@ -567,24 +640,31 @@ static void b2l_thermal_thread(void *, wait_result_t)
     PE_parse_boot_argn("b2l_thr_hi", &hi, sizeof(hi));
     PE_parse_boot_argn("b2l_thr_lo", &lo, sizeof(lo));
     PE_parse_boot_argn("b2l_thr_crit", &crit, sizeof(crit));
-    b2l_tmu_va[0] = (volatile uint8_t *)ml_io_map(B2L_TMU_TOP_PA, B2L_TMU_SIZE);
-    b2l_tmu_va[1] = (volatile uint8_t *)ml_io_map(B2L_TMU_SUB_PA, B2L_TMU_SIZE);
-    if (!b2l_tmu_va[0] || !b2l_tmu_va[1]) { b2l_early_trace("B2L THERMAL: TMU map failed\n"); thread_terminate(current_thread()); return; }
-    b2l_tmu_start_block(0);
-    b2l_tmu_start_block(1);
+    uint32_t thermal = 1;
+    PE_parse_boot_argn("b2l_thermal", &thermal, sizeof(thermal));
+    if (thermal) {
+        b2l_tmu_va[0] = (volatile uint8_t *)ml_io_map(B2L_TMU_TOP_PA, B2L_TMU_SIZE);
+        b2l_tmu_va[1] = (volatile uint8_t *)ml_io_map(B2L_TMU_SUB_PA, B2L_TMU_SIZE);
+        if (!b2l_tmu_va[0] || !b2l_tmu_va[1]) { b2l_early_trace("B2L THERMAL: TMU map failed\n"); thermal = 0; }
+        else { b2l_tmu_start_block(0); b2l_tmu_start_block(1); }
+    }
     static struct b2l_acpm_table t[4];
     uint32_t base[4], floor[4], lv[4];
     bool usable[4];
+    if (b2l_gpu_dyn) b2l_gpu_cap = b2l_gpu_fastest;
     for (unsigned c = 0; c < 4; c++) {
-        usable[c] = b2l_acpm_table(&b2l_thr_acpm, idx[c], &t[c]) == 0;
-        if (!b2l_thr_target[c]) usable[c] = false;          /* (the GPU when G4 did not set it) */
-        if (!usable[c] && b2l_thr_target[c]) {
+        bool ok;
+        if (c == 3 && b2l_gpu_dyn) { t[3] = b2l_gpu_opp; ok = true; }
+        else ok = b2l_acpm_table(&b2l_thr_acpm, idx[c], &t[c]) == 0;
+        if (!b2l_thr_target[c] || !thermal) ok = false;
+        if (!ok && b2l_thr_target[c] && thermal) {
             /* No readable fvmap: a ladder from the boot target; ACPM rounds each request to a firmware level. */
             static const uint32_t pct[6] = { 100, 88, 76, 64, 52, 45 };
             t[c].count = 6;
             for (unsigned k = 0; k < 6; k++) t[c].rate[k] = b2l_thr_target[c] / 100 * pct[k] / 1000 * 1000;
-            usable[c] = true;
+            ok = true;
         }
+        usable[c] = ok;
         base[c] = 0;
         if (usable[c]) {
             while (base[c] + 1 < t[c].count && t[c].rate[base[c]] > b2l_thr_target[c]) base[c]++;
@@ -592,6 +672,7 @@ static void b2l_thermal_thread(void *, wait_result_t)
             while (floor[c] + 1 < t[c].count && t[c].rate[floor[c]] > floor_khz[c]) floor[c]++;
         } else floor[c] = 0;
         lv[c] = base[c];
+        if (c == 3 && b2l_gpu_dyn && usable[3]) b2l_gpu_cap = base[3];
         b2l_early_trace("B2L THERMAL: %s table=%d levels=%u base=%u kHz floor=%u kHz\n", name[c], usable[c] ? 0 : -1,
             usable[c] ? t[c].count : 0, usable[c] ? t[c].rate[base[c]] : 0, usable[c] ? t[c].rate[floor[c]] : 0);
     }
@@ -612,11 +693,21 @@ static void b2l_thermal_thread(void *, wait_result_t)
         if (c == 0) slowest[c] = base[c];   /* B1L-0320: A55 held at its fixed base on S10/S10+ */
 #endif
     }
+    bool cpu_thermal = thermal && (usable[0] || usable[1] || usable[2]);
     b2l_early_trace("B2L DVFS LOAD: %s; bottom %u/%u/%u kHz, target 80 %% busy, base at 90 %%\n", governor ? "on" : "off",
         usable[0] ? t[0].rate[slowest[0]] : 0, usable[1] ? t[1].rate[slowest[1]] : 0, usable[2] ? t[2].rate[slowest[2]] : 0);
+    if (b2l_gpu_dyn)
+        b2l_early_trace("B2L GPU DVFS: devfreq on, OPP %u..%u kHz (%u levels), poll %u ms, up %u %%, down %u %%, MIF %s\n",
+            b2l_gpu_opp.rate[b2l_gpu_fastest], b2l_gpu_opp.rate[b2l_gpu_slowest], b2l_gpu_slowest - b2l_gpu_fastest + 1,
+            b2l_gpu_poll_ms, b2l_gpu_up_pct, b2l_gpu_down_pct,
+            b2l_gpu_mif_on ? "on (845/1539/2093 kHz)" : "off");
     int32_t mc[B2L_NZONES] = { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN };
-    for (unsigned tick = 0;; tick++) {
-        if (tick % 10 == 0) {
+    uint64_t last_thermal = b2l_uptime_ns(), last_cpu = last_thermal, last_gpu = last_thermal, last_log = last_thermal;
+    const uint64_t poll_ns = (uint64_t)b2l_gpu_poll_ms * NSEC_PER_MSEC;
+    for (;;) {
+        uint64_t now = b2l_uptime_ns();
+        if (thermal && now - last_thermal >= NSEC_PER_SEC) {
+            last_thermal = now;
             int32_t hottest = INT32_MIN;
             for (unsigned z = 0; z < B2L_NZONES; z++) { mc[z] = b2l_zone_mc(z); if (z != B2L_ZONE_G3D && mc[z] > hottest) hottest = mc[z]; }
             for (unsigned c = 0; c < 4; c++) {
@@ -632,41 +723,72 @@ static void b2l_thermal_thread(void *, wait_result_t)
                     b2l_early_trace("B2L THERMAL: %s %d.%d C -> cap %u kHz (level %u)\n", name[c], m / 1000, (m % 1000) / 100,
                         t[c].rate[n], n);
                     lv[c] = n;
+                    if (c == 3 && b2l_gpu_dyn) b2l_gpu_cap = n;
                 }
             }
         }
-        if (governor) {
-            b2l_cluster_busy(busy);
+        if (thermal && now - last_cpu >= 100ull * NSEC_PER_MSEC) {
+            last_cpu = now;
+            if (governor && cpu_thermal) {
+                b2l_cluster_busy(busy);
+                for (unsigned c = 0; c < 3; c++) {
+                    if (!usable[c]) continue;
+                    uint32_t want = b2l_load_level(t[c].rate, t[c].count, sent[c], busy[c], base[c], slowest[c], 800, 900);
+                    ld[c] = b2l_load_settle(ld[c], want, &slower[c], 3);
+                    sum[c] += busy[c];
+                }
+                samples++;
+            }
             for (unsigned c = 0; c < 3; c++) {
                 if (!usable[c]) continue;
-                uint32_t want = b2l_load_level(t[c].rate, t[c].count, sent[c], busy[c], base[c], slowest[c], 800, 900);
-                ld[c] = b2l_load_settle(ld[c], want, &slower[c], 3);
-                sum[c] += busy[c];
+                uint32_t n = governor ? (ld[c] > lv[c] ? ld[c] : lv[c]) : lv[c];
+                if (n == sent[c]) continue;
+                int e = b2l_acpm_send_rate(&b2l_thr_acpm, idx[c], t[c].rate[n]);
+                if (e) { if (failures++ < 8) b2l_early_trace("B2L DVFS LOAD: %s %u kHz ret %d\n", name[c], t[c].rate[n], e); continue; }
+                sent[c] = n;
+                requests++;
             }
-            samples++;
         }
-        for (unsigned c = 0; c < 4; c++) {
-            if (!usable[c]) continue;
-            uint32_t n = c < 3 && governor ? (ld[c] > lv[c] ? ld[c] : lv[c]) : lv[c];
-            if (n == sent[c]) continue;
-            int e = b2l_acpm_send_rate(&b2l_thr_acpm, idx[c], t[c].rate[n]);
-            if (e) { if (failures++ < 8) b2l_early_trace("B2L DVFS LOAD: %s %u kHz ret %d\n", name[c], t[c].rate[n], e); continue; }
-            sent[c] = n;
-            requests++;
+        if (b2l_gpu_dyn && now - last_gpu >= poll_ns) {
+            last_gpu = now;
+            b2l_gpu_devfreq_step(&b2l_thr_acpm);
         }
-        if (tick % 100 == 0) {
-            b2l_early_trace("B2L THERMAL: big=%d mid=%d little=%d g3d=%d C; kHz %u/%u/%u gpu %u\n",
-                mc[0] == INT32_MIN ? -1 : mc[0] / 1000, mc[1] == INT32_MIN ? -1 : mc[1] / 1000,
-                mc[2] == INT32_MIN ? -1 : mc[2] / 1000, mc[3] == INT32_MIN ? -1 : mc[3] / 1000,
-                usable[0] ? t[0].rate[sent[0]] : 0, usable[1] ? t[1].rate[sent[1]] : 0, usable[2] ? t[2].rate[sent[2]] : 0,
-                usable[3] ? t[3].rate[sent[3]] : 0);
-            if (governor && samples)
-                b2l_early_trace("B2L DVFS LOAD: busy %u/%u/%u permille (10 s mean, A55/A75/M4), %u requests, %u failed\n",
-                    sum[0] / samples, sum[1] / samples, sum[2] / samples, requests, failures);
+        if (now - last_log >= 10ull * NSEC_PER_SEC) {
+            last_log = now;
+            if (thermal) {
+                b2l_early_trace("B2L THERMAL: big=%d mid=%d little=%d g3d=%d C; kHz %u/%u/%u gpu %u\n",
+                    mc[0] == INT32_MIN ? -1 : mc[0] / 1000, mc[1] == INT32_MIN ? -1 : mc[1] / 1000,
+                    mc[2] == INT32_MIN ? -1 : mc[2] / 1000, mc[3] == INT32_MIN ? -1 : mc[3] / 1000,
+                    usable[0] ? t[0].rate[sent[0]] : 0, usable[1] ? t[1].rate[sent[1]] : 0, usable[2] ? t[2].rate[sent[2]] : 0,
+                    b2l_gpu_dyn ? b2l_gpu_khz : 0);
+                if (governor && samples)
+                    b2l_early_trace("B2L DVFS LOAD: busy %u/%u/%u permille (10 s mean, A55/A75/M4), %u requests, %u failed\n",
+                        sum[0] / samples, sum[1] / samples, sum[2] / samples, requests, failures);
+            }
+            if (b2l_gpu_dyn)
+                b2l_early_trace("B2L GPU DVFS: %u kHz (cap %u kHz), %u up/%u down, MIF %u kHz %u switches, %u errors\n",
+                    b2l_gpu_khz, b2l_gpu_cap < b2l_gpu_opp.count ? b2l_gpu_opp.rate[b2l_gpu_cap] : 0,
+                    b2l_gpu_ups, b2l_gpu_downs, b2l_gpu_mif_rate, b2l_gpu_mif_switches, b2l_gpu_errors);
             sum[0] = sum[1] = sum[2] = 0;
             samples = 0;
         }
-        IOSleep(100);
+        /* Sleep until the next deadline (GPU devfreq poll, CPU load 100 ms, thermal 1 s, log 10 s). */
+        now = b2l_uptime_ns();
+        uint64_t next = last_log + 10ull * NSEC_PER_SEC;
+        if (thermal) {
+            uint64_t nt = last_thermal + NSEC_PER_SEC, nc = last_cpu + 100ull * NSEC_PER_MSEC;
+            if (nt < next) next = nt;
+            if (nc < next) next = nc;
+        }
+        if (b2l_gpu_dyn) {
+            uint64_t ng = last_gpu + poll_ns;
+            if (ng < next) next = ng;
+        }
+        uint64_t wait_ns = next > now ? next - now : 0;
+        unsigned ms = (unsigned)((wait_ns + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC);
+        if (ms < 1) ms = 1;
+        if (ms > 100) ms = 100;
+        IOSleep(ms);
     }
 }
 
@@ -729,34 +851,62 @@ static void b2l_dvfs_start(processor_t const procs[MAX_CPUS])
         IOSleep(20);
     }
     if (sent) { IOSleep(50); b2l_measure_all("after-dvfs", procs); }
-    /* G4 (B1L-0030): the G3D through ACPM like the clusters: cal_id 0x0b04000a = index 10. The level just
-     * under the DT gpu_max_clock 702000 ("near max, safer"), voltage chosen by the firmware with it.
-     * Kill switch: b2l_gpu_dvfs=0. */
-    uint32_t gpu_dvfs = 1, gpu_khz = 0;
+    /* GPU DVFS/OPP: mainline panfrost_devfreq.c + simple_ondemand over ACPM G3D (index 10) and MIF (index 0).
+     * Boot args: b2l_gpu_dvfs=0 off; b2l_gpu_max_khz (650000, 702000 opt-in), b2l_gpu_min_khz (156000),
+     * b2l_gpu_mif=0 no MIF scaling, b2l_gpu_poll_ms (16), b2l_gpu_up_pct (35), b2l_gpu_down_pct (10). */
+    uint32_t gpu_dvfs = 1, gpu_mif = 1;
     PE_parse_boot_argn("b2l_gpu_dvfs", &gpu_dvfs, sizeof(gpu_dvfs));
+    PE_parse_boot_argn("b2l_gpu_max_khz", &b2l_gpu_max_khz, sizeof(b2l_gpu_max_khz));
+    PE_parse_boot_argn("b2l_gpu_min_khz", &b2l_gpu_min_khz, sizeof(b2l_gpu_min_khz));
+    PE_parse_boot_argn("b2l_gpu_mif", &gpu_mif, sizeof(gpu_mif));
+    PE_parse_boot_argn("b2l_gpu_poll_ms", &b2l_gpu_poll_ms, sizeof(b2l_gpu_poll_ms));
+    PE_parse_boot_argn("b2l_gpu_up_pct", &b2l_gpu_up_pct, sizeof(b2l_gpu_up_pct));
+    PE_parse_boot_argn("b2l_gpu_down_pct", &b2l_gpu_down_pct, sizeof(b2l_gpu_down_pct));
+    if (b2l_gpu_min_khz > b2l_gpu_max_khz) { uint32_t tmp = b2l_gpu_min_khz; b2l_gpu_min_khz = b2l_gpu_max_khz; b2l_gpu_max_khz = tmp; }
+    if (b2l_gpu_up_pct < 1) b2l_gpu_up_pct = 1;
+    if (b2l_gpu_up_pct > 100) b2l_gpu_up_pct = 100;
+    if (b2l_gpu_down_pct > b2l_gpu_up_pct) b2l_gpu_down_pct = b2l_gpu_up_pct;
+    if (b2l_gpu_poll_ms < 4) b2l_gpu_poll_ms = 4;
+    if (b2l_gpu_poll_ms > 100) b2l_gpu_poll_ms = 100;
     {
-        static struct b2l_acpm_table gt;
-        int te = b2l_acpm_table(&a, 10, &gt);
-        b2l_early_trace("B2L GPU DVFS: fvmap[10] parse=%d levels=%u top=%u kHz enable=%u\n", te, te ? 0 : gt.count,
-            te ? 0 : gt.rate[0], gpu_dvfs);
-        for (uint32_t i = 0; !te && i < gt.count; i++)
-            b2l_early_trace("B2L GPU DVFS: level %u %u kHz %u uV\n", i, gt.rate[i], gt.volt[i]);
-        if (!te && gpu_dvfs && gt.rate[0] <= 1000000) gpu_khz = b2l_acpm_pick(&gt, 650001);   /* B1L-0110: 650 MHz fixed (owner); the pick is strictly below */
-        if (gpu_khz) {
+        int te = b2l_acpm_table(&a, 10, &b2l_gpu_opp);
+        b2l_early_trace("B2L GPU DVFS: fvmap[10] parse=%d levels=%u top=%u kHz enable=%u\n", te, te ? 0 : b2l_gpu_opp.count,
+            te ? 0 : b2l_gpu_opp.rate[0], gpu_dvfs);
+        for (uint32_t i = 0; !te && i < b2l_gpu_opp.count; i++)
+            b2l_early_trace("B2L GPU DVFS: level %u %u kHz %u uV\n", i, b2l_gpu_opp.rate[i], b2l_gpu_opp.volt[i]);
+        if (!te && gpu_dvfs && b2l_gpu_opp.count >= 2 && b2l_gpu_opp.rate[0] <= 1000000) {
+            uint32_t fi = 0;
+            while (fi < b2l_gpu_opp.count && b2l_gpu_opp.rate[fi] > b2l_gpu_max_khz) fi++;
+            if (fi < b2l_gpu_opp.count) {
+                uint32_t si = b2l_gpu_opp.count - 1;
+                while (si > fi && b2l_gpu_opp.rate[si] < b2l_gpu_min_khz) si--;
+                if (b2l_gpu_opp.rate[si] < b2l_gpu_min_khz) si = fi;
+                b2l_gpu_fastest = fi;
+                b2l_gpu_slowest = si;
+                b2l_gpu_cap = fi;
+                b2l_gpu_dyn = 1;
+            }
+        }
+        if (b2l_gpu_dyn) {
+            int me = b2l_acpm_table(&a, 0, &b2l_gpu_mif_opp);
+            b2l_gpu_mif_on = gpu_mif && me == 0 && b2l_gpu_mif_opp.count > 0;
+            b2l_early_trace("B2L GPU DVFS: OPP %u..%u kHz (%u levels), poll %u ms, up %u %%, down %u %%, MIF table parse=%d levels=%u enable=%u\n",
+                b2l_gpu_opp.rate[b2l_gpu_fastest], b2l_gpu_opp.rate[b2l_gpu_slowest], b2l_gpu_slowest - b2l_gpu_fastest + 1,
+                b2l_gpu_poll_ms, b2l_gpu_up_pct, b2l_gpu_down_pct, me, me ? 0 : b2l_gpu_mif_opp.count, b2l_gpu_mif_on);
             hakios_mali_clock_report("before-request");
-            int ge = b2l_acpm_send_rate(&a, 10, gpu_khz);
-            b2l_early_trace("B2L GPU DVFS: request %u kHz ret=%d\n", gpu_khz, ge);
-            IOLog("B2L GPU DVFS: request %u kHz ret=%d\n", gpu_khz, ge);
+            int ge = b2l_gpu_set_rate(&a, b2l_gpu_fastest, true);
+            b2l_early_trace("B2L GPU DVFS: request %u kHz ret=%d\n", b2l_gpu_opp.rate[b2l_gpu_fastest], ge);
+            IOLog("B2L GPU DVFS: request %u kHz ret=%d\n", b2l_gpu_opp.rate[b2l_gpu_fastest], ge);
             IOSleep(50);
             hakios_mali_clock_report("after-request");
         }
     }
     uint32_t thermal = 1;
     PE_parse_boot_argn("b2l_thermal", &thermal, sizeof(thermal));
-    if (sent && thermal) {
+    if ((sent && thermal) || b2l_gpu_dyn) {
         b2l_thr_acpm = a;
-        for (unsigned c = 0; c < 3; ++c) b2l_thr_target[c] = target[c];
-        b2l_thr_target[3] = gpu_khz;
+        for (unsigned c = 0; c < 3; ++c) b2l_thr_target[c] = sent && thermal ? target[c] : 0;
+        b2l_thr_target[3] = b2l_gpu_dyn ? b2l_gpu_opp.rate[b2l_gpu_fastest] : 0;
         thread_t th = THREAD_NULL;
         if (kernel_thread_start(b2l_thermal_thread, nullptr, &th) == KERN_SUCCESS) thread_deallocate(th);
         else b2l_early_trace("B2L THERMAL: thread start failed\n");
