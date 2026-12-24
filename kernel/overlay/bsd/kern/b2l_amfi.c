@@ -81,6 +81,14 @@ bool b2l_amfi_cache_entitled(proc_t process)
     b2l_ent_release(e);
     return allowed;
 }
+bool b2l_amfi_proc_ent_bool(proc_t process, const char *entitlement)
+{
+    if (!entitlement) return false;
+    void *e = proc_copy_ent(process);
+    bool allowed = b2l_ent_bool(e, entitlement);
+    b2l_ent_release(e);
+    return allowed;
+}
 int b2l_amfi_proc_copy_cdhash(proc_t process,uint8_t out[20],uint8_t*type)
 {
  if(out)memset(out,0,20);if(type)*type=0;if(!out||!type)return EINVAL;
