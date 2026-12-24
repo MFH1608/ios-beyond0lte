@@ -17,7 +17,7 @@ def main():
         build = subprocess.run(['bash', str(TOOLS / 'build-tool.sh'), str(tool)],
                                cwd=ROOT, capture_output=True, text=True)
         if build.returncode != 0:
-            if any(s in (build.stdout + build.stderr) for s in ('openssl/evp.h', 'No such file', 'not found')):
+            if any(s in (build.stdout + build.stderr) for s in ('openssl/', 'No such file', 'not found')):
                 print('skip: host APFS dependencies unavailable:', (build.stdout + build.stderr).strip()[:160])
                 return 77
             sys.stderr.write(build.stdout + build.stderr)

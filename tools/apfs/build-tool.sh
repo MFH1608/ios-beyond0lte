@@ -45,7 +45,24 @@ if [ -n "$XNUBSD" ]; then
 else
 	echo "build-tool.sh: no assembled xnu/bsd/vfs/vfs_unicode.c: names other than plain ASCII are found by reading the directory" >&2
 fi
+# OpenSSL: on macOS, Homebrew's openssl@3 is keg-only, so its headers and library are not in
+# the compiler's default search paths. Use pkg-config when available, otherwise brew's prefix.
+OPENSSL_CFLAGS=""
+OPENSSL_LIBS="-lcrypto"
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libcrypto 2>/dev/null; then
+	OPENSSL_CFLAGS=$(pkg-config --cflags libcrypto)
+	OPENSSL_LIBS=$(pkg-config --libs libcrypto)
+elif command -v brew >/dev/null 2>&1; then
+	for formula in openssl@3 openssl; do
+		prefix=$(brew --prefix "$formula" 2>/dev/null) || continue
+		if [ -f "$prefix/include/openssl/sha.h" ]; then
+			OPENSSL_CFLAGS="-I$prefix/include"
+			OPENSSL_LIBS="-L$prefix/lib -lcrypto"
+			break
+		fi
+	done
+fi
 cc -std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Wno-unused-parameter -I"$SRC" -I"$HERE" \
-	$TOOL_CFLAGS -o "$OUT" "$HERE/apfs-tool.c" "$SRC/apfs_lib.c" "$SRC/apfs_write.c" "$SRC/apfs_store.c" "$SRC/apfs_zbitmap.c" \
-	"$OBJ/apfs_deflate.o" $UNI -lz -lcrypto -pthread
+	$TOOL_CFLAGS $OPENSSL_CFLAGS -o "$OUT" "$HERE/apfs-tool.c" "$SRC/apfs_lib.c" "$SRC/apfs_write.c" "$SRC/apfs_store.c" "$SRC/apfs_zbitmap.c" \
+	"$OBJ/apfs_deflate.o" $UNI -lz $OPENSSL_LIBS -pthread
 echo "build-tool.sh: $OUT (from $SRC)"

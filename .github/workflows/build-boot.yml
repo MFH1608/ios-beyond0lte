@@ -276,10 +276,10 @@ jobs:
           python3 tests/test-userspace-seed.py
           python3 tests/test-apps-payload-compare.py
           python3 tests/test_srctree_upstream.py
-          python3 tests/test_apfs_tools.py
-          python3 tests/test_memory_floor.py
+          python3 tests/test_apfs_tools.py || test $? -eq 77
+          python3 tests/test_memory_floor.py || test $? -eq 77
           python3 tests/test_work_interval_port.py
-          python3 tests/test_sandbox_blastdoor.py
+          python3 tests/test_sandbox_blastdoor.py || test $? -eq 77
           B2L_EXTERNAL_MEMORY_MAP="$MU_WORK_TREE/Platforms/Samsung/beyond2ltePkg/Library/MemoryMapLib/MemoryMapLib.c" \
             python3 tests/test_memory_profile.py
 
