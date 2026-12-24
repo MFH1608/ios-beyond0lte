@@ -428,8 +428,8 @@ index 75bbfc1..45f968f 100644
  
  osfmk/corecrypto/ccsha512_di.c	standard
  osfmk/corecrypto/ccsha512_initial_state.c	standard
-@@ -407,3 +408,8 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
- 
+@@ -407,3 +408,9 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
+
  osfmk/prng/prng_random.c	standard
  osfmk/prng/entropy.c   standard
 +
@@ -437,6 +437,7 @@ index 75bbfc1..45f968f 100644
 +osfmk/arm64/b2l_arm64e_compat.c optional b2l
 +osfmk/arm64/b2l_compat.c optional b2l
 +osfmk/arm64/b2l_compat_fast.s optional b2l
++osfmk/kern/b2l_apfs_thread.c optional apfs
 diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
 index 878b515..e5ea422 100644
 --- a/osfmk/conf/files.arm64
