@@ -68,7 +68,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_decmpfs` | `bsd/kern/b2l_decmpfs.h:205` |
 | `b2l_diag` | `bsd/kern/b2l_amfi.c:212`, `bsd/kern/b2l_diag.c:37`, `bsd/kern/b2l_exec_graphics_diag.h:309` |
 | `b2l_disk0` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:407` |
-| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:810` |
+| `b2l_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:833` |
 | `b2l_ext_reset` | `bsd/kern/b2l_apps_layout.h:159` |
 | `b2l_fair_ms` | `iokit/Kernel/arm/B2LMaliService.cpp:495` |
 | `b2l_fb_fastscale` | `iokit/Kernel/arm/B2LFramebuffer.cpp:331` |
@@ -79,16 +79,16 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_fp_launchd` | `bsd/kern/b2l_bt_seed.h:73` |
 | `b2l_gl` | `bsd/kern/b2l_exec_graphics_diag.h:99`, `bsd/kern/b2l_userspace_seed.h:141` |
 | `b2l_gles_app` | `bsd/kern/b2l_exec_graphics_diag.h:174` |
-| `b2l_governor` | `iokit/Kernel/arm/B2LCPU.cpp:688` |
-| `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:1030` |
-| `b2l_gpu_down_pct` | `iokit/Kernel/arm/B2LCPU.cpp:867` |
-| `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:861` |
-| `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:1053` |
-| `b2l_gpu_max_khz` | `iokit/Kernel/arm/B2LCPU.cpp:862` |
-| `b2l_gpu_mif` | `iokit/Kernel/arm/B2LCPU.cpp:864` |
-| `b2l_gpu_min_khz` | `iokit/Kernel/arm/B2LCPU.cpp:863` |
-| `b2l_gpu_poll_ms` | `iokit/Kernel/arm/B2LCPU.cpp:865` |
-| `b2l_gpu_up_pct` | `iokit/Kernel/arm/B2LCPU.cpp:866` |
+| `b2l_governor` | `iokit/Kernel/arm/B2LCPU.cpp:711` |
+| `b2l_gpu` | `iokit/Kernel/arm/B2LCPU.cpp:1053` |
+| `b2l_gpu_down_pct` | `iokit/Kernel/arm/B2LCPU.cpp:890` |
+| `b2l_gpu_dvfs` | `iokit/Kernel/arm/B2LCPU.cpp:884` |
+| `b2l_gpu_job` | `iokit/Kernel/arm/B2LCPU.cpp:1076` |
+| `b2l_gpu_max_khz` | `iokit/Kernel/arm/B2LCPU.cpp:885` |
+| `b2l_gpu_mif` | `iokit/Kernel/arm/B2LCPU.cpp:887` |
+| `b2l_gpu_min_khz` | `iokit/Kernel/arm/B2LCPU.cpp:886` |
+| `b2l_gpu_poll_ms` | `iokit/Kernel/arm/B2LCPU.cpp:888` |
+| `b2l_gpu_up_pct` | `iokit/Kernel/arm/B2LCPU.cpp:889` |
 | `b2l_hang_bt` | `bsd/kern/kern_exit.c:2181` |
 | `b2l_haptic` | `iokit/Kernel/arm/B2LHaptic.h:125` |
 | `b2l_haptic_adt` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:221` |
@@ -100,13 +100,13 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_keep` | `iokit/Kernel/arm/B2LMaliService.cpp:496` |
 | `b2l_late_free` | `iokit/Kernel/arm/B2LMaliService.cpp:494` |
 | `b2l_log_sec` | `osfmk/arm64/b2l_persistent_log.c:32` |
-| `b2l_madera` | `iokit/Kernel/arm/B2LMadera.h:330` |
+| `b2l_madera` | `iokit/Kernel/arm/B2LMadera.h:409` |
 | `b2l_mali` | `bsd/dev/b2l_mali_core.c:2558` |
 | `b2l_metal` | `bsd/kern/b2l_userspace_seed.h:157`, `iokit/Kernel/arm/B2LMetalAccel.cpp:58` |
 | `b2l_metal_app` | `bsd/kern/b2l_exec_graphics_diag.h:143` |
 | `b2l_metal_test` | `bsd/kern/b2l_exec_graphics_diag.h:100` |
 | `b2l_metal_ui` | `bsd/kern/b2l_exec_graphics_diag.h:50`, `iokit/Kernel/arm/B2LMetalAccel.cpp:70` |
-| `b2l_modem` | `iokit/Kernel/arm/B2LModem.h:96` |
+| `b2l_modem` | `iokit/Kernel/arm/B2LModem.h:98` |
 | `b2l_native_cache` | `bsd/dev/b2l_ufs_disk.c:471`, `bsd/kern/b2l_native_cache.c:85` |
 | `b2l_oslog_usb` | `bsd/dev/redwood_dwc3.c:458` |
 | `b2l_pac_fastcheck` | `osfmk/arm64/b2l_arm64e_compat.c:225` |
@@ -123,15 +123,15 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_root_off_gib` | `bsd/dev/b2l_ufs_disk.c:318` |
 | `b2l_root_rw` | `bsd/b2l_hfs/b2l_hfs_iokit.c:35` |
 | `b2l_sb_inject` | `bsd/kern/b2l_exec_graphics_diag.h:198`, `bsd/kern/b2l_userspace_seed.h:250` |
-| `b2l_sensor` | `iokit/Kernel/arm/B2LSensor.h:90` |
+| `b2l_sensor` | `iokit/Kernel/arm/B2LSensor.h:92` |
 | `b2l_short_bt` | `bsd/kern/kern_exit.c:2135` |
 | `b2l_snap` | `iokit/Kernel/arm/B2LMaliService.cpp:493` |
 | `b2l_synth_mac` | `iokit/Kernel/arm/B2LPlatformExpert.cpp:112` |
 | `b2l_system_log` | `bsd/dev/b2l_ufs_disk.c:416` |
-| `b2l_thermal` | `iokit/Kernel/arm/B2LCPU.cpp:647`, `iokit/Kernel/arm/B2LCPU.cpp:908` |
-| `b2l_thr_crit` | `iokit/Kernel/arm/B2LCPU.cpp:645` |
-| `b2l_thr_hi` | `iokit/Kernel/arm/B2LCPU.cpp:643` |
-| `b2l_thr_lo` | `iokit/Kernel/arm/B2LCPU.cpp:644` |
+| `b2l_thermal` | `iokit/Kernel/arm/B2LCPU.cpp:670`, `iokit/Kernel/arm/B2LCPU.cpp:931` |
+| `b2l_thr_crit` | `iokit/Kernel/arm/B2LCPU.cpp:668` |
+| `b2l_thr_hi` | `iokit/Kernel/arm/B2LCPU.cpp:666` |
+| `b2l_thr_lo` | `iokit/Kernel/arm/B2LCPU.cpp:667` |
 | `b2l_touch_glove` | `iokit/Kernel/arm/B2LInput.cpp:128` |
 | `b2l_unsealed_root` | `bsd/kern/b2l_root_policy.c:16` |
 | `b2l_usb` | `iokit/Kernel/arm/B2LUsb.h:31` |
