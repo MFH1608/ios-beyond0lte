@@ -47,6 +47,8 @@
 #define B2L_THERMAL_LO_C      70
 #define B2L_THERMAL_CRIT_C    85
 #define B2L_A55_FIXED_CLOCK   0
+/* beyond0lte haptic,period=37741 ns (linear 0832RC, haptic,reg2=0x82) */
+#define B2L_HAPTIC_PERIOD_NS  37741u
 #elif defined(B2L_BOARD_BEYOND1LTE)
 #define B2L_BOARD_NAME        "beyond1lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond1lte"
@@ -62,6 +64,8 @@
 #define B2L_THERMAL_LO_C      80
 #define B2L_THERMAL_CRIT_C    95
 #define B2L_A55_FIXED_CLOCK   1
+/* S10/S10+ keep the 48 828 ns fallback until their DT haptic period is verified */
+#define B2L_HAPTIC_PERIOD_NS  48828u
 #elif defined(B2L_BOARD_BEYOND2LTE)
 #define B2L_BOARD_NAME        "beyond2lte"
 #define B2L_BOARD_DT_COMPAT   "samsung,beyond2lte"
@@ -77,6 +81,7 @@
 #define B2L_THERMAL_LO_C      80
 #define B2L_THERMAL_CRIT_C    95
 #define B2L_A55_FIXED_CLOCK   1
+#define B2L_HAPTIC_PERIOD_NS  48828u
 #endif
 
 #endif

@@ -1,0 +1,396 @@
+/* SPDX-License-Identifier: BSD-2-Clause
+ * B2L Madera / CS47L93 headphone codec audit on SPI2, called once from B2LCPU.cpp after b2l_audio_probe().
+ * Included after B2LAudio.h; it uses that file's SFR helpers and logging.
+ *
+ * Facts (LineageOS android_kernel_samsung_exynos9820 GPL, facts only):
+ *  - cs47l93@0 on spi@10470000 (PERIC0 USI01, 64-byte FIFO, swap-mode, clk_from_cmu, 25 MHz max,
+ *    SPI mode 0: no spi-cpol/spi-cpha), auto chip select on gpp0-7, bus pins gpp0-6/5/4, all function 2.
+ *  - reset gpg1-0 (active low, function 1; S-Boot leaves it input/low), IRQ gpa2-2 (ALIVE, function 0xf).
+ *  - USI v2 mode register at 0x1042100c: bit 1 selects SPI; CMU_PERIC0: GPIO_PCLK 0x2018, GPIO_QCH 0x3008,
+ *    USI01 IPCLK 0x207c, PCLK 0x2080, QCH 0x302c, MUX 0x1a0/0x1a8, DIV 0x1808;
+ *    CMU_TOP PERIC0 bus 0x20bc, ip 0x20c0.
+ *  - regmap reg_bits=32, pad_bits=16, val_bits=16, big-endian; read flag 0x80 in the first address byte.
+ *    An 8-byte full-duplex transfer carries 4-byte address + 2 pad + 2 read bytes; MADERA_SOFTWARE_RESET (0x00)
+ *    returns the silicon ID 0x6371 (CS47L92/CS47L93 family), MADERA_HARDWARE_REVISION (0x01) bits 7:0 the revision.
+ *  - headphone jack detection is the codec's access-detect block (cirrus,accdet acc@1, jd-use-jd2, hs-mic, micd-*).
+ *
+ * Boot-arg b2l_madera: 0 off, 1 read-only audit (default), 2 audit + gated silicon-ID/revision read over SPI2.
+ * Stage 2 temporarily opens only the clocks/pins it needs, sets the SPI2 divider to its slowest setting (/16)
+ * to stay far below the 25 MHz limit, performs two 8-byte transfers (reg 0x00, 0x01), then restores every saved
+ * SFR, pin, reset and gate to the value found. It never enables the codec audio path, never loads firmware and
+ * never routes headphone audio; that remains a later stage (TODO).
+ */
+#ifndef B2L_MADERA_H
+#define B2L_MADERA_H
+
+#define B2L_MAD_SPI2_PA          0x10470000ULL
+#define B2L_MAD_USI1_PA          0x10421000ULL
+#define B2L_MAD_USI_MODE_OFF     0x0cu
+#define B2L_MAD_CMU_TOP_PA       B2L_AUD_CMU_TOP_PA
+#define B2L_MAD_CMU_PERIC0_PA    0x10400000ULL
+#define B2L_MAD_TOP_PERIC0_BUS   0x20bcu
+#define B2L_MAD_TOP_PERIC0_IP    0x20c0u
+#define B2L_MAD_P0_GPIO_PCLK     0x2018u
+#define B2L_MAD_P0_GPIO_QCH      0x3008u
+#define B2L_MAD_P0_IPCLK         0x207cu
+#define B2L_MAD_P0_PCLK          0x2080u
+#define B2L_MAD_P0_QCH           0x302cu
+#define B2L_MAD_P0_MUX           0x01a0u
+#define B2L_MAD_P0_MUX2          0x01a8u
+#define B2L_MAD_P0_DIV           0x1808u
+#define B2L_MAD_PERIC0_GPP0      0x000u
+#define B2L_MAD_PERIC0_GPG1      0x0a0u
+#define B2L_MAD_ALIVE_GPA2       0x040u
+#define B2L_MAD_SPI_CH_CFG       0x00u
+#define B2L_MAD_SPI_CLK_CFG      0x04u
+#define B2L_MAD_SPI_MODE_CFG     0x08u
+#define B2L_MAD_SPI_SLAVE_SEL    0x0cu
+#define B2L_MAD_SPI_INT_EN       0x10u
+#define B2L_MAD_SPI_STATUS       0x14u
+#define B2L_MAD_SPI_TX_DATA      0x18u
+#define B2L_MAD_SPI_RX_DATA      0x1cu
+#define B2L_MAD_SPI_PACKET_CNT   0x20u
+#define B2L_MAD_SPI_PENDING_CLR  0x24u
+#define B2L_MAD_SPI_SWAP_CFG     0x28u
+#define B2L_MAD_SPI_FB_CLK       0x2cu
+#define B2L_MAD_SPI_USI_CON      0xc4u
+#define B2L_MAD_SPI_USI_OPTION   0xc8u
+
+static inline uint8_t b2l_mad_rd8(volatile uint8_t *b, uint32_t off)
+{
+    return *(volatile uint8_t *)(b + off);
+}
+static inline void b2l_mad_wr8(volatile uint8_t *b, uint32_t off, uint8_t v)
+{
+    *(volatile uint8_t *)(b + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void b2l_mad_bank(volatile uint8_t *pin, uint32_t off, const char *name, uint32_t *con, uint32_t *dat)
+{
+    *con = b2l_aud_rd(pin, off);
+    *dat = b2l_aud_rd(pin, off + 0x4);
+    b2l_diag_record("B2L MADERA: %s con=%08x dat=%02x pud=%08x drv=%08x\n", name, *con, *dat,
+        b2l_aud_rd(pin, off + 0x8), b2l_aud_rd(pin, off + 0xc));
+}
+
+static void b2l_mad_pin(volatile uint8_t *pin, uint32_t bank, unsigned p, unsigned fn, unsigned pud, unsigned drv)
+{
+    uint32_t con = b2l_aud_rd(pin, bank), pv = b2l_aud_rd(pin, bank + 0x8), dv = b2l_aud_rd(pin, bank + 0xc);
+    uint32_t sh = p * 4;
+    b2l_aud_wr(pin, bank, (con & ~(0xfu << sh)) | ((fn & 0xfu) << sh));
+    b2l_aud_wr(pin, bank + 0x8, (pv & ~(0xfu << sh)) | ((pud & 0xfu) << sh));
+    b2l_aud_wr(pin, bank + 0xc, (dv & ~(0xfu << sh)) | ((drv & 0xfu) << sh));
+}
+
+/* Force a gate/clock value open only if software currently forced it closed; save the original. */
+static bool b2l_mad_gate(volatile uint8_t *b, uint32_t off, uint32_t *saved, bool *changed)
+{
+    uint32_t g = b2l_aud_rd(b, off);
+    *saved = g;
+    *changed = false;
+    if (!b2l_aud_gate_open(g)) {
+        b2l_aud_wr(b, off, g | (1u << 21));
+        *changed = true;
+    }
+    return b2l_aud_gate_open(b2l_aud_rd(b, off));
+}
+
+static bool b2l_mad_qch(volatile uint8_t *b, uint32_t off, uint32_t *saved, bool *changed)
+{
+    uint32_t q = b2l_aud_rd(b, off);
+    *saved = q;
+    *changed = false;
+    if (!b2l_aud_qch_open(q)) {
+        b2l_aud_wr(b, off, q | 3u);
+        *changed = true;
+    }
+    return b2l_aud_qch_open(b2l_aud_rd(b, off));
+}
+
+static const uint32_t b2l_mad_gate_off[3] = { B2L_MAD_P0_GPIO_PCLK, B2L_MAD_P0_IPCLK, B2L_MAD_P0_PCLK };
+static const uint32_t b2l_mad_qch_off[2] = { B2L_MAD_P0_GPIO_QCH, B2L_MAD_P0_QCH };
+
+static bool b2l_mad_open_clocks(volatile uint8_t *cmu, uint32_t *sv_gate, bool *ch_gate, uint32_t *sv_qch, bool *ch_qch)
+{
+    bool ok = true;
+    for (unsigned i = 0; i < 3; ++i)
+        ok = b2l_mad_gate(cmu, b2l_mad_gate_off[i], &sv_gate[i], &ch_gate[i]) && ok;
+    for (unsigned i = 0; i < 2; ++i)
+        ok = b2l_mad_qch(cmu, b2l_mad_qch_off[i], &sv_qch[i], &ch_qch[i]) && ok;
+    return ok;
+}
+
+static void b2l_mad_restore_clocks(volatile uint8_t *cmu, uint32_t *sv_gate, bool *ch_gate, uint32_t *sv_qch, bool *ch_qch)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (ch_qch[i]) b2l_aud_wr(cmu, b2l_mad_qch_off[i], sv_qch[i]);
+    for (unsigned i = 0; i < 3; ++i)
+        if (ch_gate[i]) b2l_aud_wr(cmu, b2l_mad_gate_off[i], sv_gate[i]);
+}
+
+static void b2l_mad_spi_flush(volatile uint8_t *spi)
+{
+    uint32_t ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG);
+    b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, ch & ~0x3u);          /* RXCH/TXCH off */
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, 0);
+    ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG);
+    b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, (ch | (1u << 5)) & ~(1u << 6));  /* SW_RST, HS off */
+    for (unsigned i = 0; i < 1000; ++i) {
+        uint32_t st = b2l_aud_rd(spi, B2L_MAD_SPI_STATUS);
+        if (((st >> 6) & 0x7fu) == 0) break;
+        IODelay(1);
+    }
+    for (unsigned i = 0; i < 1000; ++i) {
+        uint32_t st = b2l_aud_rd(spi, B2L_MAD_SPI_STATUS);
+        if (((st >> 15) & 0x7fu) == 0) break;
+        (void)b2l_aud_rd(spi, B2L_MAD_SPI_RX_DATA);
+    }
+    ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG);
+    b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, ch & ~(1u << 5));
+    uint32_t mode = b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG);
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, mode & ~((1u << 1) | (1u << 2)));
+}
+
+/* One Madera 16-bit register read: 4-byte BE address with read bit 0x80, 2 pad bytes, 2 read bytes. */
+static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, uint32_t *status_out)
+{
+    uint8_t tx[8] = { 0x80u, 0x00u, (uint8_t)((reg >> 8) & 0xffu), (uint8_t)(reg & 0xffu), 0, 0, 0, 0 };
+    uint8_t rx[8];
+    uint32_t ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG);
+    ch &= ~((1u << 6) | (1u << 5) | (1u << 4) | (1u << 3) | (1u << 2) | (1u << 0));  /* HS, SW_RST, SLAVE, CPOL, CPHA, TXCH off */
+    uint32_t mode = b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG);
+    mode &= ~((3u << 29) | (3u << 17) | (1u << 0) | (1u << 1) | (1u << 2));  /* 8-bit TSZ, no 4BURST/DMA */
+    mode &= ~(0x3ffu << 19);
+    mode |= (0x3ffu << 19);                                   /* trail count as the reference driver */
+    b2l_aud_wr(spi, B2L_MAD_SPI_SWAP_CFG, 0);                  /* 8-bit swap-mode writes 0 */
+    b2l_aud_wr(spi, B2L_MAD_SPI_FB_CLK, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, (1u << 0) | (1u << 1) | (2u << 4));  /* SIG_INACT|AUTO|NSC_CNT_2 */
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT) & ~(1u << 16));
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, 8u);
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT) | (1u << 16));
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, mode);
+    for (unsigned i = 0; i < 8; ++i)
+        b2l_mad_wr8(spi, B2L_MAD_SPI_TX_DATA, tx[i]);
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, mode);
+    b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, ch | (1u << 1) | (1u << 0));  /* RXCH+TXCH once the FIFO is loaded */
+    uint32_t st = 0;
+    bool ok = false;
+    for (unsigned i = 0; i < 2000; ++i) {
+        st = b2l_aud_rd(spi, B2L_MAD_SPI_STATUS);
+        if (((st >> 15) & 0x7fu) >= 8u) { ok = true; break; }
+        IODelay(10);
+    }
+    if (status_out) *status_out = st;
+    if (!ok) {
+        b2l_diag_record("B2L MADERA: reg %04x timeout status=%08x tx_lvl=%u rx_lvl=%u\n", reg, st,
+            (unsigned)((st >> 6) & 0x7fu), (unsigned)((st >> 15) & 0x7fu));
+        b2l_mad_spi_flush(spi);
+        return false;
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        rx[i] = b2l_mad_rd8(spi, B2L_MAD_SPI_RX_DATA);
+    b2l_mad_spi_flush(spi);
+    *out = (uint16_t)(((uint16_t)rx[6] << 8) | rx[7]);
+    return true;
+}
+
+static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_ip)
+{
+    b2l_diag_record("B2L MADERA: stage 2 reads silicon ID/revision over SPI2, restores all state\n");
+    uint32_t sv_top_bus = t_bus, sv_top_ip = t_ip;
+    bool ch_top_bus = false, ch_top_ip = false;
+    if (!b2l_mad_gate(top, B2L_MAD_TOP_PERIC0_BUS, &sv_top_bus, &ch_top_bus) ||
+        !b2l_mad_gate(top, B2L_MAD_TOP_PERIC0_IP, &sv_top_ip, &ch_top_ip)) {
+        b2l_diag_record("B2L MADERA: stage2 abort, peric0 top gates stay closed bus=%08x ip=%08x\n",
+            b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_BUS), b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_IP));
+        if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+        if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+        return;
+    }
+    volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(B2L_MAD_CMU_PERIC0_PA, 0x4000);
+    volatile uint8_t *spi = (volatile uint8_t *)ml_io_map(B2L_MAD_SPI2_PA, 0x1000);
+    volatile uint8_t *usi = (volatile uint8_t *)ml_io_map(B2L_MAD_USI1_PA, 0x1000);
+    volatile uint8_t *p0 = (volatile uint8_t *)ml_io_map(B2L_SOC_GPIO_PERIC0_PA, 0x1000);
+    if (!cmu || !spi || !usi || !p0) {
+        b2l_diag_record("B2L MADERA: stage2 map failed\n");
+        if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+        if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+        return;
+    }
+
+    uint32_t sv_gate[3], sv_qch[2];
+    bool ch_gate[3], ch_qch[2];
+    bool clocks = b2l_mad_open_clocks(cmu, sv_gate, ch_gate, sv_qch, ch_qch);
+    uint32_t sv_div = b2l_aud_rd(cmu, B2L_MAD_P0_DIV);
+    bool div_ok = false;
+    if (clocks) {
+        b2l_aud_wr(cmu, B2L_MAD_P0_DIV, (sv_div & ~0xfu) | 0xfu);    /* DIVRATIO bits 3:0, slowest /16 */
+        for (unsigned i = 0; i < 1000; ++i) {
+            if (!(b2l_aud_rd(cmu, B2L_MAD_P0_DIV) & (1u << 16))) { div_ok = true; break; }
+            IODelay(10);
+        }
+    }
+    b2l_diag_record("B2L MADERA: stage2 clocks=%d div=%08x->%08x (%s) mux=%08x/%08x\n",
+        clocks, sv_div, b2l_aud_rd(cmu, B2L_MAD_P0_DIV), div_ok ? "ready" : "busy",
+        b2l_aud_rd(cmu, B2L_MAD_P0_MUX), b2l_aud_rd(cmu, B2L_MAD_P0_MUX2));
+    if (!clocks || !div_ok) {
+        b2l_aud_wr(cmu, B2L_MAD_P0_DIV, sv_div);
+        b2l_mad_restore_clocks(cmu, sv_gate, ch_gate, sv_qch, ch_qch);
+        if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+        if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+        return;
+    }
+
+    uint32_t sv_gpp0_con = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0);
+    uint32_t sv_gpp0_dat = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x4);
+    uint32_t sv_gpp0_pud = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x8);
+    uint32_t sv_gpp0_drv = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0xc);
+    uint32_t sv_gpg1_con = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1);
+    uint32_t sv_gpg1_dat = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0x4);
+    uint32_t sv_gpg1_pud = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0x8);
+    uint32_t sv_gpg1_drv = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0xc);
+    uint32_t sv_umode = b2l_aud_rd(usi, B2L_MAD_USI_MODE_OFF);
+    uint32_t sv_ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG), sv_clk = b2l_aud_rd(spi, B2L_MAD_SPI_CLK_CFG);
+    uint32_t sv_mode = b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG), sv_ss = b2l_aud_rd(spi, B2L_MAD_SPI_SLAVE_SEL);
+    uint32_t sv_ie = b2l_aud_rd(spi, B2L_MAD_SPI_INT_EN), sv_pc = b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT);
+    uint32_t sv_sw = b2l_aud_rd(spi, B2L_MAD_SPI_SWAP_CFG), sv_fb = b2l_aud_rd(spi, B2L_MAD_SPI_FB_CLK);
+    uint32_t sv_ucon = b2l_aud_rd(spi, B2L_MAD_SPI_USI_CON), sv_uopt = b2l_aud_rd(spi, B2L_MAD_SPI_USI_OPTION);
+
+    /* SPI2 pins: gpp0-4/5/6 bus, gpp0-7 auto CS (board sets pull-up on CS), all function 2. */
+    b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 4, 2, 0, 0);
+    b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 5, 2, 0, 0);
+    b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 6, 2, 0, 0);
+    b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 7, 2, 3, 0);
+    /* Reset gpg1-0: drive high (released) as an output, then wait 2 ms. */
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud & ~0xfu);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv & ~0xfu);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat | 1u);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1, (sv_gpg1_con & ~0xfu) | 1u);
+    IODelay(2000);
+
+    b2l_aud_wr(usi, B2L_MAD_USI_MODE_OFF, 2u);                 /* SPI_SW_CONF */
+    IODelay(100);
+    /* SPI2 hwinit as the reference driver: USI reset clear, FIFOs reset, byte mode, trail count. */
+    b2l_aud_wr(spi, B2L_MAD_SPI_USI_CON, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);
+    b2l_aud_wr(spi, B2L_MAD_SPI_INT_EN, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_PENDING_CLR, 0x1eu);
+    b2l_aud_wr(spi, B2L_MAD_SPI_PENDING_CLR, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SWAP_CFG, 0);
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, 0x3ffu << 19);
+    b2l_mad_spi_flush(spi);
+
+    uint16_t id = 0, rev = 0;
+    uint32_t st0 = 0, st1 = 0;
+    bool ok0 = b2l_mad_read16(spi, 0x00, &id, &st0);
+    bool ok1 = b2l_mad_read16(spi, 0x01, &rev, &st1);
+    b2l_diag_record("B2L MADERA: stage2 id=%04x (%s, expect 6371) status=%08x rev=%04x (%s, low8 %02x) status=%08x\n",
+        id, ok0 ? "read" : "timeout", st0, rev, ok1 ? "read" : "timeout", (unsigned)(rev & 0xffu), st1);
+
+    /* Restore in reverse order while the clocks are still running. */
+    b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, sv_ch);
+    b2l_aud_wr(spi, B2L_MAD_SPI_CLK_CFG, sv_clk);
+    b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, sv_mode);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, sv_ss);
+    b2l_aud_wr(spi, B2L_MAD_SPI_INT_EN, sv_ie);
+    b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, sv_pc);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SWAP_CFG, sv_sw);
+    b2l_aud_wr(spi, B2L_MAD_SPI_FB_CLK, sv_fb);
+    b2l_aud_wr(spi, B2L_MAD_SPI_USI_CON, sv_ucon);
+    b2l_aud_wr(spi, B2L_MAD_SPI_USI_OPTION, sv_uopt);
+    b2l_aud_wr(usi, B2L_MAD_USI_MODE_OFF, sv_umode);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1, sv_gpg1_con);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPP0 + 0x8, sv_gpp0_pud);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPP0 + 0xc, sv_gpp0_drv);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPP0, sv_gpp0_con);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPP0 + 0x4, sv_gpp0_dat);
+    b2l_aud_wr(cmu, B2L_MAD_P0_DIV, sv_div);
+    IODelay(100);
+    b2l_mad_restore_clocks(cmu, sv_gate, ch_gate, sv_qch, ch_qch);
+    if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+    if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+    IODelay(100);
+    b2l_diag_record("B2L MADERA: stage2 restored top_bus=%08x top_ip=%08x div=%08x usi_mode=%08x spi_ch=%08x spi_mode=%08x gpp0_con=%08x gpg1_con=%08x gpg1_dat=%02x\n",
+        b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_BUS), b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_IP),
+        b2l_aud_rd(cmu, B2L_MAD_P0_DIV), b2l_aud_rd(usi, B2L_MAD_USI_MODE_OFF),
+        b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG), b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG),
+        b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0), b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1),
+        b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0x4));
+}
+
+static void b2l_madera_probe(void)
+{
+    uint32_t level = 1;   /* 1 = read-only audit (default), 2 = gated ID/revision read */
+    PE_parse_boot_argn("b2l_madera", &level, sizeof(level));
+    if (!level) { b2l_diag_record("B2L MADERA: off (b2l_madera=0)\n"); return; }
+
+    volatile uint8_t *top = (volatile uint8_t *)ml_io_map(B2L_MAD_CMU_TOP_PA, 0x3000);
+    volatile uint8_t *alive = (volatile uint8_t *)ml_io_map(B2L_SOC_GPIO_ALIVE_PA, 0x1000);
+    if (!top || !alive) { b2l_diag_record("B2L MADERA: map failed\n"); return; }
+
+    uint32_t con0 = 0, dat0 = 0, rst_con = 0, rst_dat = 0, irq_con, irq_dat;
+    b2l_mad_bank(alive, B2L_MAD_ALIVE_GPA2, "gpa2(codec irq=2)", &irq_con, &irq_dat);
+
+    uint32_t t_bus = b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_BUS);
+    uint32_t t_ip = b2l_aud_rd(top, B2L_MAD_TOP_PERIC0_IP);
+    b2l_diag_record("B2L MADERA: cmu_top peric0_bus=%08x peric0_ip=%08x\n", t_bus, t_ip);
+
+    uint32_t umode = 0, ucon = 0;
+    bool p0_ok = false, regs = false;
+    if (b2l_aud_gate_open(t_bus)) {
+        volatile uint8_t *cmu = (volatile uint8_t *)ml_io_map(B2L_MAD_CMU_PERIC0_PA, 0x4000);
+        if (!cmu) { b2l_diag_record("B2L MADERA: CMU_PERIC0 map failed\n"); return; }
+        uint32_t g_gpio = b2l_aud_rd(cmu, B2L_MAD_P0_GPIO_PCLK), q_gpio = b2l_aud_rd(cmu, B2L_MAD_P0_GPIO_QCH);
+        uint32_t g_ip = b2l_aud_rd(cmu, B2L_MAD_P0_IPCLK), g_pc = b2l_aud_rd(cmu, B2L_MAD_P0_PCLK);
+        uint32_t q_usi = b2l_aud_rd(cmu, B2L_MAD_P0_QCH);
+        b2l_diag_record("B2L MADERA: cmu_peric0 gpio_pclk=%08x gpio_qch=%08x usi01 ipclk=%08x pclk=%08x qch=%08x mux=%08x/%08x div=%08x\n",
+            g_gpio, q_gpio, g_ip, g_pc, q_usi,
+            b2l_aud_rd(cmu, B2L_MAD_P0_MUX), b2l_aud_rd(cmu, B2L_MAD_P0_MUX2), b2l_aud_rd(cmu, B2L_MAD_P0_DIV));
+        if (b2l_aud_gate_open(g_gpio) && b2l_aud_qch_open(q_gpio)) {
+            volatile uint8_t *p0 = (volatile uint8_t *)ml_io_map(B2L_SOC_GPIO_PERIC0_PA, 0x1000);
+            if (p0) {
+                p0_ok = true;
+                b2l_mad_bank(p0, B2L_MAD_PERIC0_GPP0, "gpp0(spi2 bus=4/5/6 cs=7)", &con0, &dat0);
+                b2l_mad_bank(p0, B2L_MAD_PERIC0_GPG1, "gpg1(codec reset=0)", &rst_con, &rst_dat);
+            } else {
+                b2l_diag_record("B2L MADERA: PERIC0 pinctrl map failed\n");
+            }
+        } else {
+            b2l_diag_record("B2L MADERA: gpio_peric0 gate/qch closed, SPI2/reset pins not read\n");
+        }
+        regs = b2l_aud_gate_open(t_ip) && b2l_aud_gate_open(g_ip) && b2l_aud_gate_open(g_pc) && b2l_aud_qch_open(q_usi);
+    } else {
+        b2l_diag_record("B2L MADERA: peric0 bus gate closed, CMU_PERIC0/controller not read\n");
+    }
+    if (regs) {
+        volatile uint8_t *spi = (volatile uint8_t *)ml_io_map(B2L_MAD_SPI2_PA, 0x1000);
+        volatile uint8_t *usi = (volatile uint8_t *)ml_io_map(B2L_MAD_USI1_PA, 0x1000);
+        if (spi && usi) {
+            uint32_t ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG), clk = b2l_aud_rd(spi, B2L_MAD_SPI_CLK_CFG);
+            uint32_t mode = b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG), ss = b2l_aud_rd(spi, B2L_MAD_SPI_SLAVE_SEL);
+            uint32_t ie = b2l_aud_rd(spi, B2L_MAD_SPI_INT_EN), st = b2l_aud_rd(spi, B2L_MAD_SPI_STATUS);
+            uint32_t pc = b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT), sw = b2l_aud_rd(spi, B2L_MAD_SPI_SWAP_CFG);
+            uint32_t fb = b2l_aud_rd(spi, B2L_MAD_SPI_FB_CLK);
+            umode = b2l_aud_rd(usi, B2L_MAD_USI_MODE_OFF);
+            ucon = b2l_aud_rd(spi, B2L_MAD_SPI_USI_CON);
+            b2l_diag_record("B2L MADERA: spi2 ch=%08x clk=%08x mode=%08x ss=%08x int=%08x st=%08x pcnt=%08x swap=%08x fb=%08x usi_con=%08x opt=%08x mode_reg=%08x\n",
+                ch, clk, mode, ss, ie, st, pc, sw, fb, ucon, b2l_aud_rd(spi, B2L_MAD_SPI_USI_OPTION), umode);
+        } else {
+            b2l_diag_record("B2L MADERA: spi2/usi map failed\n");
+        }
+    }
+    b2l_diag_record("B2L MADERA: verdict spi2_regs=%d peric0_pins=%d pins gpp0_fn=%u%u%u%u reset=fn%u/%u irq=fn%u/%u usi_mode=%08x (spi=%d) usi_reset=%d\n",
+        regs, (int)p0_ok, b2l_aud_pin_fn(con0, 4), b2l_aud_pin_fn(con0, 5), b2l_aud_pin_fn(con0, 6), b2l_aud_pin_fn(con0, 7),
+        b2l_aud_pin_fn(rst_con, 0), rst_dat & 1u, b2l_aud_pin_fn(irq_con, 2), (irq_dat >> 2) & 1u,
+        umode, (umode & 2u) != 0, (int)(ucon & 1u));
+    (void)dat0;
+    if (level >= 2) b2l_madera_stage2(top, t_bus, t_ip);
+    else if (level > 2) b2l_diag_record("B2L MADERA: level %u > 2, only stage 2 exists\n", level);
+}
+#endif /* B2L_MADERA_H */
