@@ -26,6 +26,7 @@ extern "C" int get_preemption_level(void);
 #include "B2LThermal.h"
 #include "b2l_board_config.h"
 #include "B2LAudio.h"   /* B1L-0210: audio stage A0, read-only */
+static int b2l_pmic_mfd(uint32_t reg, uint32_t func, uint32_t arg, uint32_t out[4]);   /* S2MPS19 via ACPM MFD, see below */
 #include "B2LMadera.h"  /* S10e: Madera/CS47L93 SPI2 headphone codec audit, read-only by default */
 #include "B2LHaptic.h"  /* B1L-0357: vibrator, fed by /dev/hakios-haptic; MAX77705 bus owned by B2LBattery.h */
 #include "B2LSensor.h"  /* S10e: BCM4773 SPI17 sensorhub audit, read-only */
@@ -386,6 +387,28 @@ static int b2l_mfd(struct b2l_acpm *a, uint32_t reg, uint32_t func, uint32_t arg
     out[0] = (B2L_RTC_TYPE & 0xf) << 8 | (reg & 0xff); out[1] = (func & 0xff) | (arg & 0xff) << 8; out[2] = out[3] = 0;
     if (b2l_acpm_xfer(a, out)) return -1;
     return (out[1] >> 24) & 0xff ? -2 : 0;
+}
+
+/* S2MPS19 PMIC registers through ACPM MFD channel 2 (speedy type 0x01; RTC uses type 0x02 above).
+ * func: 0 read, 1 write, 2 update (arg low byte = value, high byte = mask), as acpm_mfd.c. */
+static int b2l_pmic_mfd(uint32_t reg, uint32_t func, uint32_t arg, uint32_t out[4])
+{
+    struct b2l_acpm a = {};
+    a.sram = (volatile uint8_t *)ml_io_map(B2L_ACPM_SRAM_PA, B2L_ACPM_SRAM_SIZE);
+    a.mbox = (volatile uint8_t *)ml_io_map(B2L_ACPM_MBOX_PA, B2L_ACPM_MBOX_SIZE);
+    if (!a.sram || !a.mbox) return -10;
+    int e = b2l_acpm_parse_ch(&a, 2);
+    if (e) return -20 + e;
+    a.reply = 1;
+    if (b2l_acpm_rd(&a, a.rx_front) < a.len) b2l_acpm_wr(&a, a.rx_rear, b2l_acpm_rd(&a, a.rx_front));
+    out[0] = (0x01u << 8) | (reg & 0xffu);
+    if (func == 2)
+        out[1] = (func & 0xffu) | ((arg & 0xffu) << 8) | (((arg >> 8) & 0xffu) << 16);
+    else
+        out[1] = (func & 0xffu) | ((arg & 0xffu) << 8);
+    out[2] = out[3] = 0;
+    if (b2l_acpm_xfer(&a, out)) return -30;
+    return (out[1] >> 24) & 0xff ? -40 : 0;
 }
 
 extern "C" int64_t b2l_pmic_rtc_seconds(void)

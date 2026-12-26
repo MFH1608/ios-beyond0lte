@@ -30,6 +30,10 @@ on:
         type: choice
         options: [macos-15, macos-26]
         default: macos-15
+      extra_boot_args:
+        description: Optional extra boot arguments appended to XnuLoader command lines (e.g. "b2l_madera=2"); plain characters, max 128
+        type: string
+        default: ''
   push:
     branches: [main, beyond0lte]
     paths:
@@ -77,6 +81,7 @@ jobs:
     env:
       B2L_BOARD: ${{ inputs.board || 'beyond0lte' }}
       B2L_ENABLE_TOUCH: ${{ (github.event_name != 'workflow_dispatch' || inputs.enable_touch) && '1' || '0' }}
+      B2L_EXTRA_BOOT_ARGS: ${{ inputs.extra_boot_args || '' }}
 
     steps:
       - name: Artifact password present

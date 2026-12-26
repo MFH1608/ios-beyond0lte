@@ -15,10 +15,12 @@
  *  - headphone jack detection is the codec's access-detect block (cirrus,accdet acc@1, jd-use-jd2, hs-mic, micd-*).
  *
  * Boot-arg b2l_madera: 0 off, 1 read-only audit (default), 2 audit + gated silicon-ID/revision read over SPI2.
- * Stage 2 temporarily opens only the clocks/pins it needs, sets the SPI2 divider to its slowest setting (/16)
- * to stay far below the 25 MHz limit, performs two 8-byte transfers (reg 0x00, 0x01), then restores every saved
- * SFR, pin, reset and gate to the value found. It never enables the codec audio path, never loads firmware and
- * never routes headphone audio; that remains a later stage (TODO).
+ * Stage 2 temporarily opens only the clocks/pins it needs, checks the codec rails through ACPM MFD (S2MPS19
+ * PMIC speedy type 0x01, channel 2), enables LDO18 (vdd_codec_1p2, reg 0x57: DCVDD/CPVDD2) only when its mode
+ * is not ON, pulses reset gpg1-0 low then high, sets the SPI2 divider to its slowest setting (/16) to stay far
+ * below the 25 MHz limit, performs two 8-byte transfers (reg 0x00, 0x01), then restores the LDO18 mode, every
+ * saved SFR, pin, reset and gate to the value found. It never enables the codec audio path, never loads
+ * firmware and never routes headphone audio; that remains a later stage (TODO).
  */
 #ifndef B2L_MADERA_H
 #define B2L_MADERA_H
@@ -55,6 +57,11 @@
 #define B2L_MAD_SPI_FB_CLK       0x2cu
 #define B2L_MAD_SPI_USI_CON      0xc4u
 #define B2L_MAD_SPI_USI_OPTION   0xc8u
+#define B2L_MAD_PMIC_LDO17_CTRL  0x56u    /* vdd_pmic_codec_1p8 (AVDD/DBVDD1/CPVDD1), always-on/boot-on */
+#define B2L_MAD_PMIC_LDO18_CTRL  0x57u    /* vdd_codec_1p2 (DCVDD/CPVDD2), not always-on/boot-on in DT */
+#define B2L_MAD_PMIC_LDO_MODE_SH  6u
+#define B2L_MAD_PMIC_LDO_MODE_MSK 0xc0u
+#define B2L_MAD_PMIC_LDO_MODE_ON  0xc0u
 
 static inline uint8_t b2l_mad_rd8(volatile uint8_t *b, uint32_t off)
 {
@@ -195,6 +202,12 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
     return true;
 }
 
+static int b2l_mad_ldo18_restore(uint8_t sv, uint32_t out[4])
+{
+    return b2l_pmic_mfd(B2L_MAD_PMIC_LDO18_CTRL, 2 /* FUNC_UPDATE */,
+        (uint32_t)(sv & B2L_MAD_PMIC_LDO_MODE_MSK) | ((uint32_t)B2L_MAD_PMIC_LDO_MODE_MSK << 8), out);
+}
+
 static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_ip)
 {
     b2l_diag_record("B2L MADERA: stage 2 reads silicon ID/revision over SPI2, restores all state\n");
@@ -242,14 +255,71 @@ static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_
         return;
     }
 
-    uint32_t sv_gpp0_con = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0);
-    uint32_t sv_gpp0_dat = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x4);
-    uint32_t sv_gpp0_pud = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x8);
-    uint32_t sv_gpp0_drv = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0xc);
+    /* Codec rails through ACPM MFD: LDO17 (1.8 V) is always-on/boot-on in DT and must be enabled;
+     * LDO18 (1.2 V) is not, so enable it temporarily only if its mode is not ON and restore it afterwards. */
+    uint32_t c17[4] = {0}, c18[4] = {0};
+    int e17 = b2l_pmic_mfd(B2L_MAD_PMIC_LDO17_CTRL, 0, 0, c17);
+    int e18 = b2l_pmic_mfd(B2L_MAD_PMIC_LDO18_CTRL, 0, 0, c18);
+    uint8_t ldo17 = (uint8_t)((c17[1] >> 8) & 0xffu), ldo18 = (uint8_t)((c18[1] >> 8) & 0xffu);
+    uint8_t sv_ldo18 = ldo18;
+    bool ldo18_changed = false;
+    uint32_t ldo17_mode = (ldo17 >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u;
+    uint32_t ldo18_mode = (ldo18 >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u;
+    uint32_t ldo17_vsel = ldo17 & 0x3fu, ldo18_vsel = ldo18 & 0x3fu;
+    b2l_diag_record("B2L MADERA: stage2 rails e17=%d ldo17=%02x mode=%u vsel=%02x (%u mV) e18=%d ldo18=%02x mode=%u vsel=%02x (%u mV)\n",
+        e17, ldo17, ldo17_mode, ldo17_vsel, (700000u + ldo17_vsel * 25000u + 500u) / 1000u,
+        e18, ldo18, ldo18_mode, ldo18_vsel, (700000u + ldo18_vsel * 12500u + 500u) / 1000u);
+    if (e17 || e18 || ldo17_mode == 0) {
+        b2l_diag_record("B2L MADERA: stage2 abort, codec rails unusable e17=%d e18=%d ldo17_mode=%u ldo18_mode=%u\n",
+            e17, e18, ldo17_mode, ldo18_mode);
+        b2l_aud_wr(cmu, B2L_MAD_P0_DIV, sv_div);
+        b2l_mad_restore_clocks(cmu, sv_gate, ch_gate, sv_qch, ch_qch);
+        if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+        if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+        return;
+    }
+
     uint32_t sv_gpg1_con = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1);
     uint32_t sv_gpg1_dat = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0x4);
     uint32_t sv_gpg1_pud = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0x8);
     uint32_t sv_gpg1_drv = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPG1 + 0xc);
+    /* Reset gpg1-0 (active low): assert it low as an output while the 1.2 V rail comes up. */
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud & ~0xfu);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv & ~0xfu);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat & ~1u);
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1, (sv_gpg1_con & ~0xfu) | 1u);
+    IODelay(100);
+
+    if (ldo18_mode != 3u) {
+        int ew = b2l_pmic_mfd(B2L_MAD_PMIC_LDO18_CTRL, 2 /* FUNC_UPDATE */,
+            B2L_MAD_PMIC_LDO_MODE_ON | (B2L_MAD_PMIC_LDO_MODE_MSK << 8), c18);
+        IODelay(5000);   /* regulator-enable-ramp-delay = 5000 us in DT */
+        uint32_t cchk[4] = {0};
+        int er = b2l_pmic_mfd(B2L_MAD_PMIC_LDO18_CTRL, 0, 0, cchk);
+        uint8_t now = (uint8_t)((cchk[1] >> 8) & 0xffu);
+        b2l_diag_record("B2L MADERA: stage2 ldo18 enable=%d read=%d now=%02x mode=%u\n",
+            ew, er, now, (now >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u);
+        if (ew || er || ((now >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u) != 3u) {
+            uint32_t cr[4];
+            b2l_diag_record("B2L MADERA: stage2 abort, LDO18 did not enable\n");
+            if (!ew) (void)b2l_mad_ldo18_restore(sv_ldo18, cr);
+            b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud);
+            b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv);
+            b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat);
+            b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1, sv_gpg1_con);
+            b2l_aud_wr(cmu, B2L_MAD_P0_DIV, sv_div);
+            b2l_mad_restore_clocks(cmu, sv_gate, ch_gate, sv_qch, ch_qch);
+            if (ch_top_bus) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_BUS, sv_top_bus);
+            if (ch_top_ip) b2l_aud_wr(top, B2L_MAD_TOP_PERIC0_IP, sv_top_ip);
+            return;
+        }
+        ldo18_changed = true;
+    }
+
+    uint32_t sv_gpp0_con = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0);
+    uint32_t sv_gpp0_dat = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x4);
+    uint32_t sv_gpp0_pud = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0x8);
+    uint32_t sv_gpp0_drv = b2l_aud_rd(p0, B2L_MAD_PERIC0_GPP0 + 0xc);
     uint32_t sv_umode = b2l_aud_rd(usi, B2L_MAD_USI_MODE_OFF);
     uint32_t sv_ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG), sv_clk = b2l_aud_rd(spi, B2L_MAD_SPI_CLK_CFG);
     uint32_t sv_mode = b2l_aud_rd(spi, B2L_MAD_SPI_MODE_CFG), sv_ss = b2l_aud_rd(spi, B2L_MAD_SPI_SLAVE_SEL);
@@ -262,11 +332,8 @@ static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_
     b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 5, 2, 0, 0);
     b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 6, 2, 0, 0);
     b2l_mad_pin(p0, B2L_MAD_PERIC0_GPP0, 7, 2, 3, 0);
-    /* Reset gpg1-0: drive high (released) as an output, then wait 2 ms. */
-    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud & ~0xfu);
-    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv & ~0xfu);
+    /* Release reset gpg1-0 high after the rail is stable, then wait 2 ms. */
     b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat | 1u);
-    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1, (sv_gpg1_con & ~0xfu) | 1u);
     IODelay(2000);
 
     b2l_aud_wr(usi, B2L_MAD_USI_MODE_OFF, 2u);                 /* SPI_SW_CONF */
@@ -302,6 +369,18 @@ static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_
     b2l_aud_wr(spi, B2L_MAD_SPI_USI_CON, sv_ucon);
     b2l_aud_wr(spi, B2L_MAD_SPI_USI_OPTION, sv_uopt);
     b2l_aud_wr(usi, B2L_MAD_USI_MODE_OFF, sv_umode);
+    /* Assert reset low again before removing DCVDD, then restore the 1.2 V rail mode found at entry. */
+    b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat & ~1u);
+    IODelay(100);
+    if (ldo18_changed) {
+        uint32_t c18r[4] = {0};
+        int lr = b2l_mad_ldo18_restore(sv_ldo18, c18r);
+        int rr = b2l_pmic_mfd(B2L_MAD_PMIC_LDO18_CTRL, 0, 0, c18r);
+        uint8_t now = (uint8_t)((c18r[1] >> 8) & 0xffu);
+        b2l_diag_record("B2L MADERA: stage2 ldo18 restore=%d read=%d now=%02x mode=%u (was %02x mode=%u)\n",
+            lr, rr, now, (now >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u, sv_ldo18,
+            (sv_ldo18 >> B2L_MAD_PMIC_LDO_MODE_SH) & 3u);
+    }
     b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x8, sv_gpg1_pud);
     b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0xc, sv_gpg1_drv);
     b2l_aud_wr(p0, B2L_MAD_PERIC0_GPG1 + 0x4, sv_gpg1_dat);

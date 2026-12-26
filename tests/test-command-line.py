@@ -15,10 +15,16 @@ assert buf == xnu_len, f'loader command_line[{buf}] but XNU BOOT_LINE_LENGTH {xn
 src = (loader / 'XnuLoader.c').read_text()
 # Worst case of the optional board display arguments (BoardDisplay.h): two 4-digit sizes.
 fb = len(' b2l_fb_lw=9999 b2l_fb_lh=9999')
+# Worst case of the opt-in build-time extra boot arguments (BoardIdentity.h): 128 characters plus a space.
+extra = len(' ' + 'x' * 128)
 lines = []
 for m in re.finditer(r'AsciiStrCpyS\(Args->command_line,[^;]*;', src, re.S):
     stmt = m.group(0)
-    n = sum(len(s) for s in re.findall(r'"([^"]*)"', stmt)) + (fb if 'B2L_FB_LOGICAL_ARGS' in stmt else 0)
+    n = sum(len(s) for s in re.findall(r'"([^"]*)"', stmt))
+    if 'B2L_FB_LOGICAL_ARGS' in stmt:
+        n += fb
+    if 'B2L_EXTRA_BOOT_ARGS' in stmt:
+        n += extra
     lines.append(n)
 assert len(lines) == 2, f'expected the iOS and macOS command lines, found {len(lines)}'
 for n in lines:

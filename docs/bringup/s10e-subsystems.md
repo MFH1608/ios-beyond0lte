@@ -1,9 +1,11 @@
 # S10e bring-up: vibrator, headphone jack, SIM/modem, sensors
 
 Branch `b2l-s10e-bringup` adds safe, incremental support code for the Galaxy S10e
-(`beyond0lte`, SM-G970F). Nothing in this branch has been built or tested on a
-phone yet; the probes are deliberately read-only until the logs below are
-collected.
+(`beyond0lte`, SM-G970F). Stage 1 (vibrator fix and the read-only Madera,
+sensorhub and modem audits) has been built and booted on an SM-G970F; the log
+`out/logs/s10e-boot-20261226-113526.txt` shows the expected probe results below.
+Stage 2 (`b2l_madera=2`) is prepared but not yet booted; the probes remain
+read-only unless explicitly opted in.
 
 All hardware facts come from the LineageOS `android_kernel_samsung_exynos9820`
 sources (GPL-2.0) as reference only. The code here is original BSD-2-Clause
@@ -26,6 +28,12 @@ hardware, and both restore or bound what they touch.
 | `b2l_sensor` | `1` | `0` off; `1` read-only BCM4773/SPI17 audit. |
 | `b2l_modem` | `1` | `0` off; `1` read-only S5000AP clock/pin/DT/DIT audit. |
 
+The `b2l_madera=2` test argument is not hardcoded in the loader. It is opt-in
+per build through the `Build boot.img (XNU + UEFI)` workflow input
+`extra_boot_args` (e.g. `b2l_madera=2`), which `scripts/build-efi.sh` validates
+and appends as `B2L_EXTRA_BOOT_ARGS` to `XnuLoader`'s command line. Leave it
+empty for normal builds.
+
 ## What is implemented now
 
 ### Vibrator
@@ -40,8 +48,13 @@ hardware, and both restore or bound what they touch.
   - enforces `MOTOR_LRA` and `DIVIDER_128` with `MOTOR_EN` clear, then reads
     back before accepting the vibrator.
 
-Hardware validation is still required (this is the only part that writes device
-state at boot).
+Stage-1 boot log confirms the register path:
+`main1 81 mconfig 82 -> 82 (off 82, period 37741 ns)`,
+`timer 1000594 Hz ... -> 37 counts per 37741 ns period`, `boot pulse 300 ms`,
+`motor on` and `motor off` with no rejection lines. Whether the motor actually
+moved during the 300 ms pulse still needs a physical check (and a test tone via
+`/dev/hakios-haptic`). This is the only part that writes device state by default
+at boot.
 
 ### Headphone jack / Madera CS47L93
 
@@ -50,14 +63,23 @@ state at boot).
 - Stage 1 (`b2l_madera=1`, default) is read-only: logs SPI2/USI01/CMU_PERIC0
   clocks and QCH, USI mode register, SPI2 registers, and the SPI2/reset/IRQ pin
   states (`gpp0-4/5/6/7`, `gpg1-0`, `gpa2-2`).
+- Stage 1 boot log confirms the expected pre-driver state: `spi2_regs=1`,
+  `peric0_pins=1`, `gpp0_fn=0000` (pins still function 0), `reset=fn1/0`,
+  `irq=fn0/1`, `usi_mode=00000000 (spi=0)`, `usi_reset=1`, clocks and QCH open,
+  and SPI2 registers readable.
 - Stage 2 (`b2l_madera=2`) performs the CS47L93 register `0x00` (silicon ID,
-  expected `0x6371`) and `0x01` (revision) reads over SPI2 in mode 0. It saves
-  and restores every touched clock gate, QCH, divider, pin, USI mode and SPI
-  register, and drives reset `gpg1-0` high only during the probe.
-- Not implemented yet: codec power supplies/LDO sequencing, access-detect jack
-  and headset-mic configuration, headphone routing in the audio HAL, and codec
-  firmware. Those are later stages after stage 2 logs confirm the SPI path and
-  chip identity.
+  expected `0x6371`) and `0x01` (revision) reads over SPI2 in mode 0. Before
+  touching SPI2 it checks the codec rails through ACPM MFD (S2MPS19, speedy type
+  `0x01`, channel 2): LDO17 `vdd_pmic_codec_1p8` (`0x56`, always-on/boot-on)
+  must be enabled, and LDO18 `vdd_codec_1p2` (`0x57`, DCVDD/CPVDD2, not
+  always-on in DT) is switched to ON mode only if it is not already on. It
+  asserts reset `gpg1-0` low as an output while the rail ramps, releases it
+  high, then runs the two reads. It saves and restores every touched LDO18 mode,
+  clock gate, QCH, divider, pin, USI mode and SPI register, and asserts reset
+  low again before disabling LDO18.
+- Not implemented yet: access-detect jack and headset-mic configuration,
+  headphone routing in the audio HAL, and codec firmware. Those are later
+  stages after stage 2 logs confirm the SPI path and chip identity.
 
 ### Sensors / BCM4773
 
@@ -65,8 +87,13 @@ state at boot).
 - Read-only audit (`b2l_sensor=1`): CMU_TOP PERIC1 gates, CMU_PERIC1 GPIO/USI16
   clocks, QCH, mux/divider, USI16 mode register (`0x10821048`), SPI17 registers
   when already clocked, sensorhub sideband pins (`gph0-0/1/2/3`, `gpa0-5`,
-  `gpa1-7`, `gpa4-0`, `gpg0-2`, `gpg4-1/2`) and DT nodes
-  `/amba/spi@10970000` and `/amba/spi@10970000/BCM4773@0`.
+  `gpa1-7`, `gpa4-0`, `gpg0-2`, `gpg4-1/2`) and XNU DT nodes
+  `/amba/spi@10970000` and `/amba/spi@10970000/BCM4773@0` (`xnu_dt_*` fields).
+- Stage-1 boot log confirms `spi17_regs=1`, clocks open, pins all function 0 and
+  `usi_reset=1`. XNU sees only the synthetic device tree built by
+  `boot/xnuloader/XnuLoader/DeviceTree.c`, which has no SPI17/BCM4773 nodes, so
+  `xnu_dt_parent=0/0 xnu_dt_child=0 xnu_dt_compat=0/0 xnu_dt_max_hz=0` are
+  expected synthetic-tree diagnostics, not hardware failures.
 - No pin, clock, rail, firmware or SPI transfer is written.
 - Not implemented yet: `vdd_mcu_1p8` power control, host-request/boot handshake,
   BCM4773 firmware download, SSP transport, and sensor registration.
@@ -78,8 +105,13 @@ state at boot).
   SYSREG_BUSC clocks/QCH; CMU_APM mailbox clocks/QCH; DIT status
   (`INT_PENDING`, `STATUS`, `BUS_ERROR`) and SYSREG_BUSC `0x1700/0x1704` only if
   those clocks are already open; CP/AP revision strap pins (`gpg3-4..1`,
-  `gpg1-5..2`); DT nodes `/mif_pdata`, `/mailbox_cp`, `/shmem`, reserved-memory
-  `modem_if`/`cp_ram_logging`/`modem_spare`; and the `mif_pdata` identity fields.
+  `gpg1-5..2`); XNU DT nodes `/mif_pdata`, `/mailbox_cp`, `/shmem`,
+  reserved-memory `modem_if`/`cp_ram_logging`/`modem_spare` (`xnu_dt_*`); and
+  the `mif_pdata` identity fields when present.
+- Stage-1 boot log confirms `busc_regs=1 apm_regs=1 dit_clk=1 sysreg_clk=1
+  pins=1 cp_fn=0332 cp_dat=0e ap_fn=0000 ap_dat=05`, with DIT/SYSREG idle.
+  Because XNU sees only the synthetic device tree, `xnu_dt mif=0/0/0 ... mbx=0/0
+  shm=0/0 rmem=000` is expected and is not counted as a failure.
 - No CP power, reset, firmware load, mailbox write, shared-memory access or SIPC
   channel is touched.
 - Not implemented yet: CP power/reset sequencing, modem firmware loading via
@@ -111,40 +143,52 @@ that causes trouble.
    - `cmu_peric0 gpio_pclk=... gpio_qch=... usi01 ipclk=... pclk=... qch=... mux=... div=...`
    - `spi2 ch=... mode=... ... mode_reg=...`
    - `verdict spi2_regs=... peric0_pins=... pins gpp0_fn=... reset=fn... irq=fn... usi_mode=...`
-2. If the SPI2/USI01 clocks are open or can be opened safely, boot once more
-   with `b2l_madera=2` and capture:
+2. Build/boot once with the opt-in extra boot arg `b2l_madera=2` (workflow
+   input `extra_boot_args`) and capture:
    - `stage2 clocks=... div=... mux=...`
+   - `stage2 rails e17=... ldo17=... mode=... vsel=... e18=... ldo18=...`
+   - `stage2 ldo18 enable=... read=... now=...` (only if LDO18 was off)
    - `stage2 id=... rev=...` (expect ID `6371`; rev low 8 bits)
-   - `stage2 restored ...` and verify the restored values match the stage-1
-     audit values.
-3. Pass for stage 2: `id=6371`, SPI bus lines show activity during the two
-   reads, and all restored registers match the pre-probe dump.
+   - `stage2 ldo18 restore=... now=...` and `stage2 restored ...`; verify the
+     restored values match the stage-1 audit values and that LDO18 is back to
+     its original mode.
+3. Pass for stage 2: LDO17 enabled, LDO18 enable/restore confirmed, `id=6371`,
+   SPI bus lines show activity during the two reads, and all restored registers
+   match the pre-probe dump. If rails or ID fail, keep the log for the next
+   stage; nothing else was changed.
 4. Jack detection/audio routing remain expected failures until the next stage;
    they are not claimed by this branch.
 
 ### 3. BCM4773 sensorhub
 
-1. Boot with `b2l_sensor=1` and capture all `B2L SENSOR` lines, especially:
-   - `verdict spi17_regs=... peric0_pins=... peric1_pins=... pins gph0_fn=2222 ... hostreq_fn=15 ... usi_mode=... (spi=1) dt_parent=1/1 dt_child=1 compat=1/1 max_hz=25000000`
+1. Boot with `b2l_sensor=1` and capture all `B2L SENSOR` lines:
+   - Stage-1 log: `verdict spi17_regs=1 peric0_pins=1 peric1_pins=1 pins
+     gph0_fn=0000 ... usi_mode=00000000 (spi=0) usi_reset=1
+     xnu_dt_parent=0/0 xnu_dt_child=0 xnu_dt_compat=0/0 xnu_dt_max_hz=0`
    - `spi17 ch=... mode=... usi_con=... mode_reg=...`
-2. Pass for this stage: DT child present with `compat=1`, max frequency
-   25 MHz, all expected pin functions match, and clocks/pins are visible in the
-   audit. No sensor functionality is expected yet.
+2. Pass for this stage: SPI17 registers readable with clocks open and pins
+   still unconfigured (expected before driver init). The `xnu_dt_*` zeros are
+   expected because XNU only sees the synthetic tree; the real DTB facts live
+   in the audit header comments. No sensor functionality is expected yet.
 
 ### 4. S5000AP modem
 
 1. Boot with `b2l_modem=1` and capture all `B2L MODEM` lines:
    - `cmu_top peric0_bus=... apm_bus=... busc_bus=...`
    - `cmu_busc ...` and `cmu_apm mailbox ...`
-   - `dt mif=1/1/1 name=1 type=11 ipc=50 links=200 net=0 handover=0 mbx=1/1 shm=1/1 rmem=111`
-   - `verdict busc_regs=... apm_regs=... dit_clk=... sysreg_clk=... pins=1 cp_fn=...`
-2. Pass for this stage: DT identity fields match S5000AP/SIPC 5.0, straps are
-   visible, and the clock/mailbox state is logged. No modem or SIM function is
-   expected yet.
+   - Stage-1 log: `xnu_dt mif=0/0/0 name=0 type=0 ipc=0 links=0 net=0
+     handover=0 mbx=0/0 shm=0/0 rmem=000`
+   - Stage-1 log: `verdict busc_regs=1 apm_regs=1 dit_clk=1 sysreg_clk=1 pins=1
+     cp_fn=0332 cp_dat=0e ap_fn=0000 ap_dat=05`
+2. Pass for this stage: clocks/mailbox gates open, DIT/SYSREG readable and idle,
+   and the CP/AP straps are visible. The `xnu_dt_*` zeros are expected because
+   XNU only sees the synthetic tree, not Samsung's appended DTB. No modem or SIM
+   function is expected yet.
 
 ## Next stages (blocked on hardware logs)
 
-1. **Madera stage 3**: enable the codec supplies/reset sequence, then configure
+1. **Madera stage 2 validation, then stage 3**: boot with `b2l_madera=2` and
+   check LDO17/LDO18, reset pulse and `id=6371`; then configure
    access-detect/headset-mic and route headphone output through the existing
    audio path.
 2. **Sensorhub stage 2**: power `vdd_mcu_1p8`/rails, release host request, add

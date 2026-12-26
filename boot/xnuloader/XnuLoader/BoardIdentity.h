@@ -13,4 +13,9 @@
 #ifndef B2L_BOARD_PRODUCT
 #define B2L_BOARD_PRODUCT "Galaxy S10e"
 #endif
+/* Extra opt-in boot arguments from scripts/build-efi.sh (B2L_EXTRA_BOOT_ARGS,
+ * set by the build-boot workflow input extra_boot_args). Empty by default. */
+#ifndef B2L_EXTRA_BOOT_ARGS
+#define B2L_EXTRA_BOOT_ARGS ""
+#endif
 #endif

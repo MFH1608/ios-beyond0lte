@@ -15,9 +15,11 @@
  *    CMU_APM (0x15800000): mailbox APM_CP 0x2060/QCH 0x3070, AP_CP 0x2068/QCH 0x3078,
  *    AP_CP_S 0x206c/QCH 0x307c.
  *
- * Boot-arg b2l_modem: 0 off, 1 read-only audit (default). It only reads clocks, pins, DT properties and
- * (when already clocked) DIT/SYSREG_BUSC status; it writes no hardware and does not power the CP, load
- * modem firmware or open a SIPC channel (TODO, later stages).
+ * Boot-arg b2l_modem: 0 off, 1 read-only audit (default). It only reads clocks, pins, XNU DT properties
+ * and (when already clocked) DIT/SYSREG_BUSC status; it writes no hardware and does not power the CP, load
+ * modem firmware or open a SIPC channel (TODO, later stages). XNU sees only the synthetic device tree
+ * built by XnuLoader/DeviceTree.c, which has no /mif_pdata, /mailbox_cp, /shmem or modem reserved-memory
+ * nodes, so the xnu_dt_* fields are expected to be 0 and are diagnostics of that tree, not failures.
  */
 #ifndef B2L_MODEM_H
 #define B2L_MODEM_H
@@ -191,7 +193,7 @@ static void b2l_modem_probe(void)
         (void)b2l_mod_dt_u32(me, "mif,modem_net", &mnet);
         (void)b2l_mod_dt_u32(me, "mif,use_handover", &hand);
     }
-    b2l_diag_record("B2L MODEM: dt mif=%d/%d/%d name=%d type=%u ipc=%u links=%x net=%u handover=%u mbx=%d/%d shm=%d/%d rmem=%d%d%d\n",
+    b2l_diag_record("B2L MODEM: xnu_dt mif=%d/%d/%d name=%d type=%u ipc=%u links=%x net=%u handover=%u mbx=%d/%d shm=%d/%d rmem=%d%d%d (synthetic tree, nodes absent = expected)\n",
         (int)mif, (int)mif_ok, (int)mif_compat, (int)name_ok, mtype, ipc, ltypes, mnet, hand,
         (int)mbx, (int)mbx_ok, (int)shm, (int)shm_ok, (int)rmem_if, (int)rmem_log, (int)rmem_spare);
     b2l_diag_record("B2L MODEM: verdict busc_regs=%d apm_regs=%d dit_clk=%d sysreg_clk=%d pins=%d cp_fn=%u%u%u%u cp_dat=%02x ap_fn=%u%u%u%u ap_dat=%02x\n",

@@ -12,9 +12,11 @@
  *    GPIO_QCH 0x3010, USI16 IPCLK 0x2108, PCLK 0x210c, QCH 0x3070, reset-sync gate 0x2080,
  *    MUX 0x2a0/0x2a8, DIV 0x1830; CMU_TOP PERIC0 bus 0x20bc, PERIC1 bus 0x20c4, ip 0x20c8.
  *
- * Boot-arg b2l_sensor: 0 off, 1 read-only audit (default). This stage only reads clocks, pins, DT state
- * and SPI17/USI registers that are already clocked; it writes no hardware. Enabling the sensorhub requires
- * its power rails, firmware download and a kernel transport (TODO, later stage).
+ * Boot-arg b2l_sensor: 0 off, 1 read-only audit (default). This stage only reads clocks, pins, XNU DT state
+ * and SPI17/USI registers that are already clocked; it writes no hardware. XNU sees only the synthetic
+ * device tree built by XnuLoader/DeviceTree.c, which has no SPI17/BCM4773 nodes, so the xnu_dt_* fields
+ * are expected to be 0 and are diagnostics of that tree, not hardware failures. Enabling the sensorhub
+ * requires its power rails, firmware download and a kernel transport (TODO, later stage).
  */
 #ifndef B2L_SENSOR_H
 #define B2L_SENSOR_H
@@ -179,7 +181,7 @@ static void b2l_sensor_probe(void)
         memcpy(&be, fv, 4);
         freq = __builtin_bswap32(be);
     }
-    b2l_diag_record("B2L SENSOR: verdict spi17_regs=%d peric0_pins=%d peric1_pins=%d pins gph0_fn=%u%u%u%u batch_fn=%u hostreq_fn=%u shubint_fn=%u gpspwr_fn=%u mcu_req_fn=%u mcu_resp_fn=%u usi_mode=%08x (spi=%d) usi_reset=%d dt_parent=%d/%d dt_child=%d compat=%d/%d max_hz=%u\n",
+    b2l_diag_record("B2L SENSOR: verdict spi17_regs=%d peric0_pins=%d peric1_pins=%d pins gph0_fn=%u%u%u%u batch_fn=%u hostreq_fn=%u shubint_fn=%u gpspwr_fn=%u mcu_req_fn=%u mcu_resp_fn=%u usi_mode=%08x (spi=%d) usi_reset=%d xnu_dt_parent=%d/%d xnu_dt_child=%d xnu_dt_compat=%d/%d xnu_dt_max_hz=%u (synthetic tree, nodes absent = expected)\n",
         regs, (int)p0_ok, (int)p1_ok,
         b2l_aud_pin_fn(gph0_con, 0), b2l_aud_pin_fn(gph0_con, 1), b2l_aud_pin_fn(gph0_con, 2), b2l_aud_pin_fn(gph0_con, 3),
         b2l_aud_pin_fn(gpa0_con, 5), b2l_aud_pin_fn(gpa1_con, 7), b2l_aud_pin_fn(gpa4_con, 0),
