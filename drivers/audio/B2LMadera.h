@@ -15,13 +15,18 @@
  *    returns the silicon ID 0x6371 (CS47L92/CS47L93 family), MADERA_HARDWARE_REVISION (0x01) bits 7:0 the revision.
  *  - headphone jack detection is the codec's access-detect block (cirrus,accdet acc@1, jd-use-jd2, hs-mic, micd-*).
  *
- * Boot-arg b2l_madera: 0 off, 1 read-only audit (default), 2 audit + gated silicon-ID/revision read over SPI2.
+ * Boot-arg b2l_madera: 0 off, 1 read-only audit (default), 2 audit + gated silicon-ID/revision read over SPI2,
+ * 3 stage 2 plus a write-path check and the DT access-detect/jack register setup with readback.
  * Stage 2 temporarily opens only the clocks/pins it needs, checks the codec rails through ACPM MFD (S2MPS19
  * PMIC speedy type 0x01, channel 2), enables LDO18 (vdd_codec_1p2, reg 0x57: DCVDD/CPVDD2) only when its mode
  * is not ON, pulses reset gpg1-0 low then high, sets the SPI2 divider to its slowest setting (/16) to stay far
  * below the 25 MHz limit, performs two 8-byte transfers (reg 0x00, 0x01), then restores the LDO18 mode, every
- * saved SFR, pin, reset and gate to the value found. It never enables the codec audio path, never loads
- * firmware and never routes headphone audio; that remains a later stage (TODO).
+ * saved SFR, pin, reset and gate to the value found. Stage 3 additionally toggles a harmless sample-rate bit
+ * and restores it to prove the write path, programs the DT access-detect/jack fields (GP switch, MICD
+ * start/rate/dbtime/sense/gnd/bias, HPD ground, debounce, JD1/JD2, clamp mode), samples IRQ1_RAW_STATUS_7
+ * and MICD raw registers after the 300 ms debounce, then restores every saved codec register before reset.
+ * It never enables the codec audio path, never loads firmware and never routes headphone audio; that remains
+ * a later stage (TODO).
  */
 #ifndef B2L_MADERA_H
 #define B2L_MADERA_H
@@ -63,6 +68,18 @@
 #define B2L_MAD_PMIC_LDO_MODE_SH  6u
 #define B2L_MAD_PMIC_LDO_MODE_MSK 0xc0u
 #define B2L_MAD_PMIC_LDO_MODE_ON  0xc0u
+#define B2L_MAD_REG_SAMPLE_RATE_1 0x0102u
+#define B2L_MAD_REG_HEADPHONE_DETECT_0 0x0299u
+#define B2L_MAD_REG_MIC_DETECT_1_CONTROL_0 0x02a2u
+#define B2L_MAD_REG_MIC_DETECT_1_CONTROL_1 0x02a3u
+#define B2L_MAD_REG_MIC_DETECT_1_CONTROL_3 0x02a5u
+#define B2L_MAD_REG_MIC_DETECT_1_CONTROL_4 0x02abu
+#define B2L_MAD_REG_MICD_CLAMP_CONTROL 0x02c6u
+#define B2L_MAD_REG_GP_SWITCH_1 0x02c8u
+#define B2L_MAD_REG_JACK_DETECT_ANALOGUE 0x02d3u
+#define B2L_MAD_REG_OUTPUT_PATH_CONFIG_2 0x041au
+#define B2L_MAD_REG_IRQ1_RAW_STATUS_7 0x1886u
+#define B2L_MAD_REG_INTERRUPT_DEBOUNCE_7 0x1a06u
 
 static inline uint8_t b2l_mad_rd8(volatile uint8_t *b, uint32_t off)
 {
@@ -160,10 +177,12 @@ static void b2l_mad_spi_flush(volatile uint8_t *spi)
     b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, mode & ~((1u << 1) | (1u << 2)));
 }
 
-/* One Madera 16-bit register read: 4-byte BE address with read bit 0x80, 2 pad bytes, 2 read bytes. */
-static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, uint32_t *status_out)
+/* One Madera 16-bit SPI frame: 4-byte BE address (read bit 0x80), 2 pad bytes, 2 value/read bytes. */
+static bool b2l_mad_frame16(volatile uint8_t *spi, uint16_t reg, bool write, uint16_t wval,
+    uint16_t *out, uint32_t *status_out)
 {
-    uint8_t tx[8] = { 0x80u, 0x00u, (uint8_t)((reg >> 8) & 0xffu), (uint8_t)(reg & 0xffu), 0, 0, 0, 0 };
+    uint8_t tx[8] = { (uint8_t)(write ? 0x00u : 0x80u), 0x00u, (uint8_t)((reg >> 8) & 0xffu),
+        (uint8_t)(reg & 0xffu), 0, 0, (uint8_t)(wval >> 8), (uint8_t)(wval & 0xffu) };
     uint8_t rx[8];
     uint32_t ch = b2l_aud_rd(spi, B2L_MAD_SPI_CH_CFG);
     ch &= ~((1u << 6) | (1u << 5) | (1u << 4) | (1u << 3) | (1u << 2) | (1u << 0));  /* HS, SW_RST, SLAVE, CPOL, CPHA, TXCH off */
@@ -192,7 +211,8 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
     }
     if (status_out) *status_out = st;
     if (!ok) {
-        b2l_diag_record("B2L MADERA: reg %04x timeout status=%08x tx_lvl=%u rx_lvl=%u\n", reg, st,
+        b2l_diag_record("B2L MADERA: reg %04x %s timeout status=%08x tx_lvl=%u rx_lvl=%u\n", reg,
+            write ? "write" : "read", st,
             (unsigned)((st >> 6) & 0x7fu), (unsigned)((st >> 15) & 0x7fu));
         b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);
         b2l_mad_spi_flush(spi);
@@ -202,8 +222,114 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
         rx[i] = b2l_mad_rd8(spi, B2L_MAD_SPI_RX_DATA);
     b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);                 /* SIG_INACT: release the codec */
     b2l_mad_spi_flush(spi);
-    *out = (uint16_t)(((uint16_t)rx[6] << 8) | rx[7]);
+    if (write) {
+        if (out) *out = 0;
+    } else {
+        *out = (uint16_t)(((uint16_t)rx[6] << 8) | rx[7]);
+    }
     return true;
+}
+
+static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, uint32_t *status_out)
+{
+    return b2l_mad_frame16(spi, reg, false, 0, out, status_out);
+}
+
+static bool b2l_mad_write16(volatile uint8_t *spi, uint16_t reg, uint16_t val, uint32_t *status_out)
+{
+    return b2l_mad_frame16(spi, reg, true, val, 0, status_out);
+}
+
+/* Read-modify-write one 16-bit register and verify the readback. */
+static bool b2l_mad_rmw16(volatile uint8_t *spi, uint16_t reg, uint16_t mask, uint16_t bits,
+    uint16_t *before, uint16_t *after)
+{
+    uint16_t orig = 0, want, got = 0;
+    uint32_t st = 0;
+    if (!b2l_mad_read16(spi, reg, &orig, &st)) return false;
+    want = (uint16_t)((orig & ~mask) | (bits & mask));
+    if (!b2l_mad_write16(spi, reg, want, &st)) return false;
+    if (!b2l_mad_read16(spi, reg, &got, &st)) return false;
+    if (before) *before = orig;
+    if (after) *after = got;
+    return got == want;
+}
+
+/* Stage 3: verify the write path, apply the beyond0lte access-detect/jack DT fields, sample the
+ * raw jack/MICD status after the 300 ms debounce, then put every touched register back. */
+static void b2l_madera_stage3(volatile uint8_t *spi)
+{
+    b2l_diag_record("B2L MADERA: stage 3 write check and access-detect/jack setup, restores all registers\n");
+    uint16_t sr_orig = 0, sr_probe = 0, sr_restore = 0;
+    uint32_t st = 0;
+    bool r_ok = b2l_mad_read16(spi, B2L_MAD_REG_SAMPLE_RATE_1, &sr_orig, &st);
+    bool w_ok = r_ok && b2l_mad_write16(spi, B2L_MAD_REG_SAMPLE_RATE_1,
+        (uint16_t)(sr_orig ^ 1u), &st);
+    bool b_ok = w_ok && b2l_mad_read16(spi, B2L_MAD_REG_SAMPLE_RATE_1, &sr_probe, &st);
+    bool rr_ok = r_ok && b2l_mad_write16(spi, B2L_MAD_REG_SAMPLE_RATE_1, sr_orig, &st);
+    bool rb_ok = rr_ok && b2l_mad_read16(spi, B2L_MAD_REG_SAMPLE_RATE_1, &sr_restore, &st);
+    b2l_diag_record("B2L MADERA: stage3 write reg=%04x orig=%04x probe=%04x read=%04x restore=%04x ok=%d\n",
+        B2L_MAD_REG_SAMPLE_RATE_1, sr_orig, (uint16_t)(sr_orig ^ 1u), sr_probe, sr_restore,
+        (int)(r_ok && w_ok && b_ok && rr_ok && rb_ok && sr_probe == (uint16_t)(sr_orig ^ 1u) &&
+              sr_restore == sr_orig));
+    if (!(r_ok && w_ok && b_ok && rr_ok && rb_ok && sr_restore == sr_orig))
+        b2l_diag_record("B2L MADERA: stage3 abort, SPI write path not usable\n");
+    else {
+        struct b2l_mad_reg { uint16_t reg, mask, bits, orig, now; bool ok; };
+        struct b2l_mad_reg set[] = {
+            /* DT: cirrus,gpsw = <3 0> */
+            { B2L_MAD_REG_GP_SWITCH_1, 0x0003u, 0x0003u, 0, 0, false },
+            /* DT: bias-start-time=1, rate=7, bias=4, dbtime=1 (MICD_ENA stays off) */
+            { B2L_MAD_REG_MIC_DETECT_1_CONTROL_1, 0xfff2u, 0x1742u, 0, 0, false },
+            /* DT: micd-configs = <0 1 4 0 1>: src=0, gnd=1 */
+            { B2L_MAD_REG_MIC_DETECT_1_CONTROL_0, 0x00f7u, 0x0001u, 0, 0, false },
+            { B2L_MAD_REG_HEADPHONE_DETECT_0, 0x0007u, 0x0001u, 0, 0, false },
+            /* output=2: OUT2/HP ground select = hp_gnd=1 */
+            { B2L_MAD_REG_OUTPUT_PATH_CONFIG_2, 0x0007u, 0x0001u, 0, 0, false },
+            /* DT: jd-use-jd2: JD1/JD2/MICD clamp debounce */
+            { B2L_MAD_REG_INTERRUPT_DEBOUNCE_7, 0x0015u, 0x0015u, 0, 0, false },
+            /* DT: micd-clamp-mode=0x8 (JD1L_JD2L) */
+            { B2L_MAD_REG_MICD_CLAMP_CONTROL, 0x000fu, 0x0008u, 0, 0, false },
+            /* DT: jd-use-jd2: enable JD1 and JD2 analogue detect */
+            { B2L_MAD_REG_JACK_DETECT_ANALOGUE, 0x0003u, 0x0003u, 0, 0, false },
+        };
+        const unsigned n = (unsigned)(sizeof(set) / sizeof(set[0]));
+        bool all_ok = true;
+        for (unsigned i = 0; i < n; ++i) {
+            uint16_t before = 0, after = 0;
+            bool ok = b2l_mad_rmw16(spi, set[i].reg, set[i].mask, set[i].bits, &before, &after);
+            set[i].orig = before; set[i].now = after; set[i].ok = ok;
+            all_ok = all_ok && ok;
+            b2l_diag_record("B2L MADERA: stage3 accdet reg=%04x %04x->%04x read=%04x ok=%d\n",
+                set[i].reg, before, (uint16_t)((before & ~set[i].mask) | (set[i].bits & set[i].mask)),
+                after, (int)ok);
+        }
+        IODelay(30000);   /* DT init-delay-ms = 30 */
+        IODelay(300000);  /* DT micd-detect-debounce-ms = 300 */
+        uint16_t raw = 0, c3 = 0, c4 = 0;
+        bool raw_ok = b2l_mad_read16(spi, B2L_MAD_REG_IRQ1_RAW_STATUS_7, &raw, &st);
+        bool c3_ok = b2l_mad_read16(spi, B2L_MAD_REG_MIC_DETECT_1_CONTROL_3, &c3, &st);
+        bool c4_ok = b2l_mad_read16(spi, B2L_MAD_REG_MIC_DETECT_1_CONTROL_4, &c4, &st);
+        int present = raw_ok ? (int)((raw & 0x0010u) != 0) : -1;   /* MICD_CLAMP_RISE_STS1, jd-use-jd2 */
+        b2l_diag_record("B2L MADERA: stage3 jack raw_ok=%d raw=%04x present=%d jd1 r/f=%u/%u jd2 r/f=%u/%u clamp r/f=%u/%u\n",
+            (int)raw_ok, raw, present, (unsigned)(raw & 1u), (unsigned)((raw >> 1) & 1u),
+            (unsigned)((raw >> 2) & 1u), (unsigned)((raw >> 3) & 1u),
+            (unsigned)((raw >> 4) & 1u), (unsigned)((raw >> 5) & 1u));
+        b2l_diag_record("B2L MADERA: stage3 micd ctrl3_ok=%d ctrl3=%04x ctrl4_ok=%d ctrl4=%04x all_ok=%d\n",
+            (int)c3_ok, c3, (int)c4_ok, c4, (int)all_ok);
+        bool restore_ok = true;
+        for (unsigned i = n; i-- > 0;) {
+            uint16_t back = 0;
+            bool ok = b2l_mad_write16(spi, set[i].reg, set[i].orig, &st) &&
+                b2l_mad_read16(spi, set[i].reg, &back, &st) && back == set[i].orig;
+            if (!ok) {
+                restore_ok = false;
+                b2l_diag_record("B2L MADERA: stage3 restore reg=%04x want=%04x got=%04x failed\n",
+                    set[i].reg, set[i].orig, back);
+            }
+        }
+        b2l_diag_record("B2L MADERA: stage3 restored accdet entries=%u ok=%d\n", n, (int)restore_ok);
+    }
 }
 
 static int b2l_mad_ldo18_restore(uint8_t sv, uint32_t out[4])
@@ -212,7 +338,7 @@ static int b2l_mad_ldo18_restore(uint8_t sv, uint32_t out[4])
         (uint32_t)(sv & B2L_MAD_PMIC_LDO_MODE_MSK) | ((uint32_t)B2L_MAD_PMIC_LDO_MODE_MSK << 8), out);
 }
 
-static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_ip)
+static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_ip, uint32_t level)
 {
     b2l_diag_record("B2L MADERA: stage 2 reads silicon ID/revision over SPI2, restores all state\n");
     uint32_t sv_top_bus = t_bus, sv_top_ip = t_ip;
@@ -360,6 +486,8 @@ static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_
     bool ok1 = b2l_mad_read16(spi, 0x01, &rev, &st1);
     b2l_diag_record("B2L MADERA: stage2 id=%04x (%s, expect 6371) status=%08x rev=%04x (%s, low8 %02x) status=%08x\n",
         id, ok0 ? "read" : "timeout", st0, rev, ok1 ? "read" : "timeout", (unsigned)(rev & 0xffu), st1);
+    if (level >= 3 && ok0) b2l_madera_stage3(spi);
+    else if (level >= 3) b2l_diag_record("B2L MADERA: stage3 skipped, ID read failed\n");
 
     /* Restore in reverse order while the clocks are still running. */
     b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, sv_ch);
@@ -409,7 +537,7 @@ static void b2l_madera_stage2(volatile uint8_t *top, uint32_t t_bus, uint32_t t_
 
 static void b2l_madera_probe(void)
 {
-    uint32_t level = 1;   /* 1 = read-only audit (default), 2 = gated ID/revision read */
+    uint32_t level = 1;   /* 1 = read-only audit (default), 2 = ID/revision read, 3 = + jack setup */
     PE_parse_boot_argn("b2l_madera", &level, sizeof(level));
     if (!level) { b2l_diag_record("B2L MADERA: off (b2l_madera=0)\n"); return; }
 
@@ -473,7 +601,7 @@ static void b2l_madera_probe(void)
         b2l_aud_pin_fn(rst_con, 0), rst_dat & 1u, b2l_aud_pin_fn(irq_con, 2), (irq_dat >> 2) & 1u,
         umode, (umode & 2u) != 0, (int)(ucon & 1u));
     (void)dat0;
-    if (level >= 2) b2l_madera_stage2(top, t_bus, t_ip);
-    else if (level > 2) b2l_diag_record("B2L MADERA: level %u > 2, only stage 2 exists\n", level);
+    if (level >= 2) b2l_madera_stage2(top, t_bus, t_ip, level);
+    else if (level > 3) b2l_diag_record("B2L MADERA: level %u > 3, only stage 3 exists\n", level);
 }
 #endif /* B2L_MADERA_H */

@@ -4,11 +4,16 @@ Branch `b2l-s10e-bringup` adds safe, incremental support code for the Galaxy S10
 (`beyond0lte`, SM-G970F). Stage 1 (vibrator fix and the read-only Madera,
 sensorhub and modem audits) has been built and booted on an SM-G970F; the log
 `out/logs/s10e-boot-20261226-113526.txt` shows the expected probe results below.
-Stage 2 (`b2l_madera=2`) was booted once (`out/logs/s10e-boot-20261226-141024.txt`):
-rails, LDO18 enable/restore, reset and register restore all passed, but the SPI
-read returned `ffff` because the probe used auto chip select; the board's
-`controller-data` specifies manual chip select and feedback delay 1. That fix
-is committed and awaits the next boot to confirm `id=6371`.
+Stage 2 first run (`out/logs/s10e-boot-20261226-141024.txt`) passed rails,
+LDO18 enable/restore, reset and register restore, but returned `ffff` with auto
+chip select. The board's `controller-data` specifies manual chip select and
+feedback delay 1; the fix was booted again
+(`out/logs/s10e-boot-20261226-160553.txt`) and now reads
+`stage2 id=6371 (read, expect 6371) status=02040002 rev=0001`,
+with `stage2 ldo18 restore=0 ... now=28 mode=0` and `stage2 restored ...`
+matching the stage-1 audit. Stage 3 adds a SPI write-path check and the DT
+access-detect/jack register setup with raw status sampling, then restores all
+registers; it has not been booted yet.
 
 All hardware facts come from the LineageOS `android_kernel_samsung_exynos9820`
 sources (GPL-2.0) as reference only. The code here is original BSD-2-Clause
@@ -18,8 +23,8 @@ The three audit probes read CMU_TOP gates first and only touch a peripheral's
 pins or controller registers when that block's bus clock is reported open; when
 a gate is closed they log the state and skip that part instead of risking a
 stalled SFR access. They never write clocks, pins, resets or buses in the
-default (`=1`) mode. Only `b2l_madera=2` and the existing vibrator start-up write
-hardware, and both restore or bound what they touch.
+default (`=1`) mode. Only `b2l_madera=2`/`3` and the existing vibrator start-up
+write hardware, and all restore or bound what they touch.
 
 ## Boot arguments
 
@@ -27,7 +32,7 @@ hardware, and both restore or bound what they touch.
 |---|---|---|
 | `b2l_haptic` | `1` | `0` disables the MAX77705 vibrator start-up. |
 | `b2l_haptic_test` | `1` | Existing vibrator self-test gate. |
-| `b2l_madera` | `1` | `0` off; `1` read-only CS47L93/SPI2 audit; `2` audit plus gated silicon-ID/revision read (writes clocks/pins/SPI only inside the probe, then restores them). |
+| `b2l_madera` | `1` | `0` off; `1` read-only CS47L93/SPI2 audit; `2` audit plus gated silicon-ID/revision read; `3` adds a SPI write-path check and DT access-detect/jack register setup plus raw status sample (writes clocks/pins/SPI/codec registers only inside the probe, then restores them). |
 | `b2l_sensor` | `1` | `0` off; `1` read-only BCM4773/SPI17 audit. |
 | `b2l_modem` | `1` | `0` off; `1` read-only S5000AP clock/pin/DT/DIT audit. |
 
@@ -87,9 +92,21 @@ at boot.
   high, then runs the two reads. It saves and restores every touched LDO18 mode,
   clock gate, QCH, divider, pin, USI mode and SPI register, and asserts reset
   low again before disabling LDO18.
-- Not implemented yet: access-detect jack and headset-mic configuration,
-  headphone routing in the audio HAL, and codec firmware. Those are later
-  stages after stage 2 logs confirm the SPI path and chip identity.
+- Stage 3 (`b2l_madera=3`) first proves the SPI write path by toggling bit 0 of
+  `SAMPLE_RATE_1` (`0x0102`), reading it back and restoring it. It then applies
+  the beyond0lte DT access-detect fields with readback: `GP_SWITCH_1` (`gpsw
+  <3 0>`), `MIC_DETECT_1_CONTROL_1` (bias start 1, rate 7, bias source 4,
+  dbtime 1, `MICD_ENA` left off), `MIC_DETECT_1_CONTROL_0` (sense 0, ground 1),
+  `HEADPHONE_DETECT_0` (ground 1), `OUTPUT_PATH_CONFIG_2` (HP ground 1),
+  `INTERRUPT_DEBOUNCE_7` (JD1/JD2/clamp debounce), `MICD_CLAMP_CONTROL` (mode
+  `0x8`, JD1L_JD2L) and `JACK_DETECT_ANALOGUE` (JD1+JD2). After the 30 ms init
+  plus 300 ms debounce it logs `IRQ1_RAW_STATUS_7` (`raw`, JD1/JD2/clamp
+  rise/fall bits, `present` from `MICD_CLAMP_RISE_STS1`) and the raw
+  `MIC_DETECT_1_CONTROL_3/4` values, then restores every codec register and
+  verifies the readback before the usual reset/SFR/LDO restore.
+- Not implemented yet: headphone routing in the audio HAL, codec firmware/DSP,
+  and actual audio playback. Those are later stages after stage 3 logs confirm
+  the write path and jack status.
 
 ### Sensors / BCM4773
 
@@ -164,10 +181,20 @@ that causes trouble.
      its original mode.
 3. Pass for stage 2: LDO17 enabled, LDO18 enable/restore confirmed, `id=6371`,
    SPI bus lines show activity during the two reads, and all restored registers
-   match the pre-probe dump. If rails or ID fail, keep the log for the next
-   stage; nothing else was changed.
-4. Jack detection/audio routing remain expected failures until the next stage;
-   they are not claimed by this branch.
+   match the pre-probe dump. Stage 2 has passed on hardware with `id=6371`,
+   `rev=0001` and `ldo18 restore ... now=28 mode=0`.
+4. Build/boot with `b2l_madera=3` and capture:
+   - `stage3 write reg=0102 orig=... probe=... read=... restore=... ok=1`
+   - eight `stage3 accdet reg=... ... ok=1` lines
+   - `stage3 jack raw_ok=1 raw=... present=... jd1 r/f=... jd2 r/f=... clamp r/f=...`
+   - `stage3 micd ctrl3_ok=... ctrl4_ok=... all_ok=1`
+   - `stage3 restored accdet entries=8 ok=1` plus the usual stage-2 restore.
+   Pass: write path `ok=1`, all eight access-detect writes read back, and
+   `stage3 restored ... ok=1`. Compare `raw` with the jack unplugged and
+   plugged (both states should be recorded; `present` follows
+   `MICD_CLAMP_RISE_STS1` because DT sets `cirrus,jd-use-jd2`).
+5. Audio routing/playback remain expected failures until a later stage; they
+   are not claimed by this branch.
 
 ### 3. BCM4773 sensorhub
 
@@ -197,10 +224,10 @@ that causes trouble.
 
 ## Next stages (blocked on hardware logs)
 
-1. **Madera stage 2 validation, then stage 3**: boot with `b2l_madera=2` and
-   check LDO17/LDO18, reset pulse and `id=6371`; then configure
-   access-detect/headset-mic and route headphone output through the existing
-   audio path.
+1. **Madera stage 3 validation, then stage 4**: boot with `b2l_madera=3` and
+   check the write path, access-detect readback, raw jack status with the jack
+   unplugged/plugged and full restore; then add headphone output routing and
+   the audio-HAL feed.
 2. **Sensorhub stage 2**: power `vdd_mcu_1p8`/rails, release host request, add
    SPI17 transfer + BCM4773 boot/firmware/SSP transport.
 3. **Modem stage 2**: CP power/reset, firmware image loading, shared-memory and
