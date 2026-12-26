@@ -100,7 +100,7 @@ The command line is written in `boot/xnuloader/XnuLoader/XnuLoader.c` (one for i
 | `b2l_keep` | `iokit/Kernel/arm/B2LMaliService.cpp:496` |
 | `b2l_late_free` | `iokit/Kernel/arm/B2LMaliService.cpp:494` |
 | `b2l_log_sec` | `osfmk/arm64/b2l_persistent_log.c:32` |
-| `b2l_madera` | `iokit/Kernel/arm/B2LMadera.h:409` |
+| `b2l_madera` | `iokit/Kernel/arm/B2LMadera.h:413` |
 | `b2l_mali` | `bsd/dev/b2l_mali_core.c:2558` |
 | `b2l_metal` | `bsd/kern/b2l_userspace_seed.h:157`, `iokit/Kernel/arm/B2LMetalAccel.cpp:58` |
 | `b2l_metal_app` | `bsd/kern/b2l_exec_graphics_diag.h:143` |

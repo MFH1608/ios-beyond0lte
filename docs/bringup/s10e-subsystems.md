@@ -4,8 +4,11 @@ Branch `b2l-s10e-bringup` adds safe, incremental support code for the Galaxy S10
 (`beyond0lte`, SM-G970F). Stage 1 (vibrator fix and the read-only Madera,
 sensorhub and modem audits) has been built and booted on an SM-G970F; the log
 `out/logs/s10e-boot-20261226-113526.txt` shows the expected probe results below.
-Stage 2 (`b2l_madera=2`) is prepared but not yet booted; the probes remain
-read-only unless explicitly opted in.
+Stage 2 (`b2l_madera=2`) was booted once (`out/logs/s10e-boot-20261226-141024.txt`):
+rails, LDO18 enable/restore, reset and register restore all passed, but the SPI
+read returned `ffff` because the probe used auto chip select; the board's
+`controller-data` specifies manual chip select and feedback delay 1. That fix
+is committed and awaits the next boot to confirm `id=6371`.
 
 All hardware facts come from the LineageOS `android_kernel_samsung_exynos9820`
 sources (GPL-2.0) as reference only. The code here is original BSD-2-Clause
@@ -67,6 +70,13 @@ at boot.
   `peric0_pins=1`, `gpp0_fn=0000` (pins still function 0), `reset=fn1/0`,
   `irq=fn0/1`, `usi_mode=00000000 (spi=0)`, `usi_reset=1`, clocks and QCH open,
   and SPI2 registers readable.
+- Stage 2 first run (2026-12-26 14:10 log): `ldo17=ec mode=3 vsel=2c (1800 mV)`,
+  `ldo18=28 mode=0`, LDO18 enable readback `now=e8 mode=3`, `id=ffff` / `rev=ffff`
+  with `status=02040002` (8 bytes shifted, MISO idle high), LDO18 restored to
+  `28 mode=0` and all SFR/pin values matched stage 1. Cause: the DT has
+  `samsung,spi-chip-select-mode = <0>` (manual CS) and
+  `samsung,spi-feedback-delay = <1>`, so the frame must use `SLAVE_SEL=0` while
+  selected, `SLAVE_SEL=1` after, and `FB_CLK=1` (both fixed in `B2LMadera.h`).
 - Stage 2 (`b2l_madera=2`) performs the CS47L93 register `0x00` (silicon ID,
   expected `0x6371`) and `0x01` (revision) reads over SPI2 in mode 0. Before
   touching SPI2 it checks the codec rails through ACPM MFD (S2MPS19, speedy type

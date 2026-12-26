@@ -4,7 +4,8 @@
  *
  * Facts (LineageOS android_kernel_samsung_exynos9820 GPL, facts only):
  *  - cs47l93@0 on spi@10470000 (PERIC0 USI01, 64-byte FIFO, swap-mode, clk_from_cmu, 25 MHz max,
- *    SPI mode 0: no spi-cpol/spi-cpha), auto chip select on gpp0-7, bus pins gpp0-6/5/4, all function 2.
+ *    SPI mode 0: no spi-cpol/spi-cpha), manual chip select on gpp0-7 (controller-data
+ *    samsung,spi-chip-select-mode = 0, feedback delay 1), bus pins gpp0-6/5/4, all function 2.
  *  - reset gpg1-0 (active low, function 1; S-Boot leaves it input/low), IRQ gpa2-2 (ALIVE, function 0xf).
  *  - USI v2 mode register at 0x1042100c: bit 1 selects SPI; CMU_PERIC0: GPIO_PCLK 0x2018, GPIO_QCH 0x3008,
  *    USI01 IPCLK 0x207c, PCLK 0x2080, QCH 0x302c, MUX 0x1a0/0x1a8, DIV 0x1808;
@@ -171,8 +172,8 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
     mode &= ~(0x3ffu << 19);
     mode |= (0x3ffu << 19);                                   /* trail count as the reference driver */
     b2l_aud_wr(spi, B2L_MAD_SPI_SWAP_CFG, 0);                  /* 8-bit swap-mode writes 0 */
-    b2l_aud_wr(spi, B2L_MAD_SPI_FB_CLK, 0);
-    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, (1u << 0) | (1u << 1) | (2u << 4));  /* SIG_INACT|AUTO|NSC_CNT_2 */
+    b2l_aud_wr(spi, B2L_MAD_SPI_FB_CLK, 1);                    /* samsung,spi-feedback-delay = 1 */
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);                 /* SIG_INACT: deselected between frames */
     b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT) & ~(1u << 16));
     b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, 8u);
     b2l_aud_wr(spi, B2L_MAD_SPI_PACKET_CNT, b2l_aud_rd(spi, B2L_MAD_SPI_PACKET_CNT) | (1u << 16));
@@ -180,6 +181,7 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
     for (unsigned i = 0; i < 8; ++i)
         b2l_mad_wr8(spi, B2L_MAD_SPI_TX_DATA, tx[i]);
     b2l_aud_wr(spi, B2L_MAD_SPI_MODE_CFG, mode);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 0);                 /* manual CS, active low: select */
     b2l_aud_wr(spi, B2L_MAD_SPI_CH_CFG, ch | (1u << 1) | (1u << 0));  /* RXCH+TXCH once the FIFO is loaded */
     uint32_t st = 0;
     bool ok = false;
@@ -192,11 +194,13 @@ static bool b2l_mad_read16(volatile uint8_t *spi, uint16_t reg, uint16_t *out, u
     if (!ok) {
         b2l_diag_record("B2L MADERA: reg %04x timeout status=%08x tx_lvl=%u rx_lvl=%u\n", reg, st,
             (unsigned)((st >> 6) & 0x7fu), (unsigned)((st >> 15) & 0x7fu));
+        b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);
         b2l_mad_spi_flush(spi);
         return false;
     }
     for (unsigned i = 0; i < 8; ++i)
         rx[i] = b2l_mad_rd8(spi, B2L_MAD_SPI_RX_DATA);
+    b2l_aud_wr(spi, B2L_MAD_SPI_SLAVE_SEL, 1);                 /* SIG_INACT: release the codec */
     b2l_mad_spi_flush(spi);
     *out = (uint16_t)(((uint16_t)rx[6] << 8) | rx[7]);
     return true;
