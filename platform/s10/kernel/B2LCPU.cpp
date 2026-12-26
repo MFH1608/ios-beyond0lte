@@ -26,7 +26,10 @@ extern "C" int get_preemption_level(void);
 #include "B2LThermal.h"
 #include "b2l_board_config.h"
 #include "B2LAudio.h"   /* B1L-0210: audio stage A0, read-only */
+#include "B2LMadera.h"  /* S10e: Madera/CS47L93 SPI2 headphone codec audit, read-only by default */
 #include "B2LHaptic.h"  /* B1L-0357: vibrator, fed by /dev/hakios-haptic; MAX77705 bus owned by B2LBattery.h */
+#include "B2LSensor.h"  /* S10e: BCM4773 SPI17 sensorhub audit, read-only */
+#include "B2LModem.h"   /* S10e: S5000AP SIPC modem clock/pin/DT audit, read-only */
 #include "B2LUsb.h"     /* B1L-0374: USB device side, read-only probe */
 extern "C" void hakios_mali_init(void);   /* bsd/dev/b2l_mali_core.c (G3) */
 extern "C" void hakios_mali_clock_report(const char *when);   /* read-only 9820 CMU_CMU/CMU_G3D clock tree */
@@ -1147,6 +1150,9 @@ void B2LCPU::finishStartup(void *, wait_result_t)
         b2l_dvfs_start(procs);
         b2l_gpu_probe();
         b2l_audio_probe();
+        b2l_madera_probe();
+        b2l_sensor_probe();
+        b2l_modem_probe();
         /* Battery/MAX77705 is started by B2LPlatformExpert.cpp (B2LBattery.h); its peripheral thread
          * starts B2LHaptic.h and B2LUsb.h once the HSI2C bus is up. */
         /* G3 (B1L-0029): HakiOS-derived Mali service (bsd/dev/b2l_mali_core.c); its own thread, b2l_mali=0 off. */
